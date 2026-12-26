@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Trail Dash: first-person running game</title>
+<style>
+:root { --night:#13332f; --chalk:#fdf9ee; --sun:#ffb52e; }
+* { box-sizing:border-box; margin:0; }
+[hidden] { display:none !important; }
+html,body { height:100%; }
+body { background:var(--night); color:var(--chalk); font-family:system-ui,"Segoe UI",Roboto,sans-serif; overflow:hidden; }
+button { font:inherit; font-weight:800; color:var(--night); background:var(--sun); border:0; border-radius:999px; padding:14px 22px; min-height:48px; cursor:pointer; }
+button.quiet, .pick button { background:#13332fcc; color:var(--chalk); border:2px solid #ffffff80; }
+.pick button[aria-pressed=true] { background:var(--chalk); color:var(--night); }
+button:focus-visible { outline:4px solid #4cc9f0; outline-offset:3px; }
+.screen { position:fixed; inset:0; overflow:auto; display:flex; padding:24px; }
+.inner { margin:auto; width:100%; max-width:440px; display:grid; gap:18px; }
+h1 { font-size:clamp(56px,18vw,96px); font-weight:900; line-height:.9; letter-spacing:-.04em; }
+p { line-height:1.5; }
+.row { display:flex; flex-wrap:wrap; gap:10px; }
+.row button { flex:1 1 90px; padding-inline:10px; }
+.small { font-size:14px; opacity:.88; }
+
+#error { background:#7a1f3d; padding:12px 14px; border-radius:12px; }
+#game { position:fixed; inset:0; background:#000; }
+#view { width:100%; height:100%; display:block; }
+#hud { position:absolute; inset:0 0 auto; display:flex; justify-content:space-between; align-items:center; gap:10px; padding:12px 16px; padding-top:max(12px,env(safe-area-inset-top)); font-size:24px; font-weight:900; font-variant-numeric:tabular-nums; text-shadow:0 1px 6px #000; }
+#hud button { font-size:16px; padding:6px 16px; min-height:44px; }
+#big { position:absolute; inset:34% 0 auto; text-align:center; padding:0 24px; font-size:clamp(26px,8vw,60px); font-weight:900; line-height:1.1; text-shadow:0 2px 14px #000,0 0 4px #000; pointer-events:none; }
+#total { font-weight:900; line-height:1; color:var(--sun); }
+#moves { display:grid; gap:8px; padding:0; list-style:none; }
+#moves b { color:var(--sun); display:inline-block; min-width:92px; }
+#lives { color:#ff6b6b; font-size:20px; }
+#hud { flex-wrap:wrap; }
+#cue { position:absolute; inset:18% 0 auto; text-align:center; font-size:clamp(44px,15vw,120px); font-weight:900; line-height:1; text-shadow:0 3px 0 #0008,0 0 20px #0006; pointer-events:none; }
+#hurt { position:absolute; inset:0; box-shadow:inset 0 0 120px 30px #ff3b3b; opacity:0; pointer-events:none; }
+#video { position:fixed; right:12px; top:calc(72px + env(safe-area-inset-top)); width:76px; border-radius:12px; border:2px solid #fff; transform:scaleX(-1); z-index:2; }
+#stats { list-style:none; padding:0; font-variant-numeric:tabular-nums; }
+#stats li { display:flex; justify-content:space-between; padding:9px 0; border-bottom:1px solid #ffffff2e; }
+</style>
+</head>
+<body>
+<section id="menu" class="screen"><div class="inner">
+  <h1>Trail Dash</h1>
+  <p>You are the runner. See the trail through your own eyes and cross 5 worlds.</p>
+  <ul id="moves">
+    <li><b>Run</b> on the spot to move forward</li>
+    <li><b>Jump</b> over logs, rocks and water</li>
+    <li><b>Bend</b> down under the beams</li>
+    <li><b>Step</b> left or right to collect gems</li>
+  </ul>
+  <div class="row pick" id="mins" role="group" aria-label="Length">
+    <button data-min="1" aria-pressed="false">1 min</button><button data-min="3" aria-pressed="false">3 min</button><button data-min="5" aria-pressed="true">5 min</button>
+  </div>
+  <button id="play">Start running</button>
+  <div class="row pick"><button id="musicBtn" aria-pressed="true">Music on</button><button id="autoBtn" aria-pressed="false">Auto-run off</button></div>
+  <p id="error" role="alert" hidden></p>
+  <p class="small">Stand 2 to 3 metres from the camera so it can see you from head to feet. Clear the space around you. Auto-run moves you forward without running, if you want an easier game.</p>
+  <p class="small">Stop if you feel pain, dizziness or trouble breathing. If you have a health condition or an injury, ask a doctor first.</p>
+  <p class="small">Your video stays on this device. Internet is needed to load the tracking tool.</p>
+</div></section>
+<main id="game" hidden>
+  <canvas id="view"></canvas><div id="hurt"></div>
+  <div id="hud"><span id="score">0</span><span id="lives" role="img"></span><span id="time"></span><button id="quit" class="quiet">Quit</button></div>
+  <div id="cue"></div><div id="big" aria-live="polite"></div>
+</main>
+<section id="result" class="screen" hidden><div class="inner">
+  <h2 id="title"></h2><div id="total" style="font-size:88px"></div><p id="text"></p><ul id="stats"></ul>
+  <div class="row"><button id="again">Run again</button><button id="home" class="quiet">Menu</button></div>
+</div></section>
+<video id="video" playsinline muted hidden></video>
+
+<script type="module">
+/* ========== SETTINGS: change these to tune the game ========== */
+const LIVES = 5;
+const TOP_SPEED = 8;           // metres per second in the game
+const FULL_STEPS = 2.6;        // steps per second needed for top speed. smaller = easier
+const JUMP_HEIGHT = 0.13;      // smaller = easier jump
+const BEND_DEPTH = 0.28;       // smaller = easier bend
+const GAP_SECONDS = [6, 5.4, 4.9, 4.4, 4];   // time between obstacles in each world
+const WORLDS = [
+  { name: 'Green Meadow', sky: ['#4fb3e8', '#d8f1f7'], land: ['#6cbf5b', '#61b251'], path: ['#dcb77f', '#d2ab70'], hill: '#8fcf9a', prop: 'round', leaf: '#3c9150', stem: '#7d5533' },
+  { name: 'Red Canyon',   sky: ['#f08a4b', '#fde3b0'], land: ['#dd9a5e', '#d38f53'], path: ['#f2cf9b', '#e9c28a'], hill: '#c96f4a', prop: 'rock',  leaf: '#b7573a', stem: '#8f3f2c' },
+  { name: 'Ice Valley',   sky: ['#5f8fd6', '#e6f3ff'], land: ['#eef6fb', '#e0edf6'], path: ['#b5d6ea', '#a6cae2'], hill: '#b9d2ea', prop: 'pine',  leaf: '#5f9db0', stem: '#5b5f78' },
+  { name: 'Moon Forest',  sky: ['#141b45', '#4a4f94'], land: ['#24475a', '#1f3f51'], path: ['#6d6fa3', '#626496'], hill: '#2b3268', prop: 'pine',  leaf: '#1f6a68', stem: '#33284f' },
+  { name: 'Ember Peak',   sky: ['#3a1230', '#ff7a3d'], land: ['#4a2a3a', '#412433'], path: ['#8a5a5c', '#7d4f52'], hill: '#5c2338', prop: 'rock',  leaf: '#2c1826', stem: '#ff8a3c' }
+];
+
+/* ========== SOUND ========== */
+let level = 1;
+let audio;
+// Must be called from a tap. 'playback' lets iPhones play sound even in silent mode.
+function wakeAudio() {
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch {}
+  try { audio ??= new (window.AudioContext || window.webkitAudioContext)(); } catch { return; }
+  if (audio.state !== 'running') audio.resume().catch(() => {});
+}
+for (const ev of ['touchend', 'click']) document.addEventListener(ev, () => { if (audio) wakeAudio(); });
+function beep(notes) {
+  if (!audio) return;
+  notes.forEach((f, i) => {
+    const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + i * 0.1;
+    o.frequency.value = f; o.type = 'triangle';
+    g.gain.setValueAtTime(0.25, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+    o.connect(g).connect(audio.destination); o.start(t); o.stop(t + 0.2);
+  });
+}
+function say(text) {
+  if (!window.speechSynthesis) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text); u.lang = 'en'; speechSynthesis.speak(u);
+}
+
+// Original background music, made note by note in the browser
+const BPM = { 1: 104, 2: 116, 3: 128 };
+const ROOTS = [130.81, 98, 110, 87.31];                 // one bass note per bar
+const TUNE_NOTES = [0, -1, 2, -1, 4, -1, 2, 1, -1, 3, -1, 2, 4, -1, 1, -1];
+const SCALE = [523.25, 587.33, 659.25, 783.99, 880];
+let musicOn = true, tempo = 116, musicTimer, musicBus, noise;
+function startMusic() {
+  stopMusic(); if (!audio || !musicOn) return; wakeAudio();
+  const bus = musicBus = audio.createGain(); bus.gain.value = 0.6; bus.connect(audio.destination);
+  if (!noise) { noise = audio.createBuffer(1, audio.sampleRate / 5, audio.sampleRate); const d = noise.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }
+  const tone = (type, f, t, len, vol, to) => {
+    const o = audio.createOscillator(), g = audio.createGain(); o.type = type; o.frequency.setValueAtTime(f, t);
+    if (to) o.frequency.exponentialRampToValueAtTime(to, t + len);
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + len); o.connect(g).connect(bus); o.start(t); o.stop(t + len);
+  };
+  const hit = (t, len, vol, cut) => {
+    const n = audio.createBufferSource(), f = audio.createBiquadFilter(), g = audio.createGain(); n.buffer = noise; f.type = 'highpass'; f.frequency.value = cut;
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + len); n.connect(f).connect(g).connect(bus); n.start(t); n.stop(t + len);
+  };
+  tempo = 108; let n = 0, at = audio.currentTime + 0.1;
+  musicTimer = setInterval(() => {
+    const gap = 60 / tempo / 4;
+    if (audio.state !== 'running') { audio.resume().catch(() => {}); return; }   // phone paused the sound: restart it
+    if (at < audio.currentTime) at = audio.currentTime + 0.05;
+    for (; at < audio.currentTime + 0.25; at += gap, n++) {
+      const b = n % 16, bar = Math.floor(n / 16) % 4;
+      if (b % 4 === 0) tone('sine', 150, at, 0.2, 0.9, 45);
+      if (b % 8 === 4) hit(at, 0.14, 0.35, 1500);
+      if (b % 2 === 0) hit(at, 0.04, 0.16, 7000);
+      if (b % 4 !== 0 && b % 2 === 0) tone('triangle', ROOTS[bar], at, gap * 1.8, 0.6);
+      const k = TUNE_NOTES[(b + bar * 4) % 16]; if (k >= 0) tone('square', SCALE[k], at, gap * 1.5, 0.09);
+    }
+  }, 60);
+}
+function stopMusic() { clearInterval(musicTimer); musicBus?.disconnect(); musicBus = null; }
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopMusic(); else if (state === 'play') { startMusic(); keepAwake(); } });
+
+/* ========== CAMERA AND TRACKING ========== */
+const CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+const MODEL = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
+let tracker;
+async function loadTracker() {
+  if (tracker) return;
+  const v = await import(CDN + '/vision_bundle.mjs'), files = await v.FilesetResolver.forVisionTasks(CDN + '/wasm');
+  const make = delegate => v.PoseLandmarker.createFromOptions(files, { baseOptions: { modelAssetPath: MODEL, delegate }, runningMode: 'VIDEO', numPoses: 1 });
+  try { tracker = await make('GPU'); } catch { tracker = await make('CPU'); }
+}
+async function startCamera() {
+  if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error(), { name: 'Insecure' });
+  video.srcObject = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } } });
+  await video.play();
+}
+function stopCamera() { video.srcObject?.getTracks().forEach(t => t.stop()); video.srcObject = null; }
+let wake = null;
+async function keepAwake() { try { wake = await navigator.wakeLock?.request('screen'); } catch {} }
+
+/* MOTION-START: reads running, jumping, bending and side steps */
+const M = { base: null, now: 0, jumpAt: -9, bendAt: -9, bending: false, foot: 0, stepTimes: [], steps: 0, off: 0, side: 0 };
+function resetMotion() { Object.assign(M, { base: null, now: 0, jumpAt: -9, bendAt: -9, bending: false, foot: 0, stepTimes: [], steps: 0, off: 0, side: 0 }); }
+function measure(p) {
+  const m = (a, b, k) => (p[a][k] + p[b][k]) / 2, sh = m(11, 12, 'y'), hip = m(23, 24, 'y');
+  return { sh, hip, x: m(23, 24, 'x'), torso: Math.max(0.02, hip - sh), fL: p[27].y, fR: p[28].y, kL: p[25].y, kR: p[26].y };
+}
+function readMotion(p, dt) {
+  M.now += dt; const b = M.base, q = measure(p); if (!b) { M.base = q; return { jumped: false, stepped: false }; }
+  const T = b.torso, rise = b.hip - q.hip; let jumped = false, stepped = false;
+  if (rise > JUMP_HEIGHT * T && b.fL - q.fL > 0.06 * T && b.fR - q.fR > 0.06 * T) { if (M.now - M.jumpAt > 0.7) { jumped = true; M.jumpAt = M.now; } }
+  M.bending = q.sh - b.sh > BEND_DEPTH * T; if (M.bending) M.bendAt = M.now;
+  const d = (q.kR - q.kL) / T, foot = d > 0.09 ? 1 : d < -0.09 ? -1 : 0;       // which knee is higher
+  if (foot && foot !== M.foot) { M.foot = foot; M.steps++; M.stepTimes.push(M.now); stepped = true; }
+  M.stepTimes = M.stepTimes.filter(t => M.now - t < 1.6);
+  M.side = Math.max(-1, Math.min(1, (q.x - b.x) / (T * 0.8)));
+  const near = Math.abs(rise) < 0.09 * T && Math.abs(q.sh - b.sh) < 0.12 * T;
+  M.off = near ? 0 : M.off + dt;
+  const moved = Math.max(q.fL, q.fR) - Math.max(b.fL, b.fR);                    // the player walked closer or further away
+  if (M.off > 1.5 && Math.abs(moved) > 0.15 * T || M.off > 6) { M.base = q; M.off = 0; }
+  else if (near) { for (const k of ['sh', 'hip', 'torso']) b[k] += (q[k] - b[k]) * Math.min(1, dt); const low = Math.max(q.fL, q.fR); for (const k of ['fL', 'fR']) b[k] += (low - b[k]) * Math.min(1, dt); }
+  return { jumped, stepped };
+}
+const cadence = () => M.stepTimes.length / 1.6;
+/* MOTION-END */
+
+/* ========== GAME ========== */
+const $ = id => document.getElementById(id);
+const video = $('video'), view = $('view'), c = view.getContext('2d');
+let state = 'menu', run = 0, last = 0, lastVideo = -1, minutes = 5, auto = false, body = null, wait = 0, W = 1, H = 1;
+let score, lives, left, total, dist, speed, things, nextAt, world, hop, eye, camX, bob, tasks, taskTime, lost, stat, rest, hurt = 0, safe;
+
+function show(n) { for (const s of ['menu', 'game', 'result']) $(s).hidden = s !== n; $('video').hidden = n !== 'game'; }
+function leave() { run++; state = 'menu'; stopMusic(); stopCamera(); window.speechSynthesis?.cancel(); wake?.release().catch(() => {}); wake = null; }
+function text(el, t) { if ($(el).textContent !== t) $(el).textContent = t; }
+const mmss = t => { t = Math.max(0, Math.ceil(t)); return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); };
+function showLives() { text('lives', '♥'.repeat(lives) + '♡'.repeat(LIVES - lives)); $('lives').setAttribute('aria-label', lives + ' hearts left'); }
+function fail(e) {
+  console.error(e); leave(); show('menu');
+  $('error').textContent = {
+    NotAllowedError: 'Camera access is blocked. Allow the camera in your browser settings, then try again.',
+    NotFoundError: 'No camera was found on this device.',
+    NotReadableError: 'Another app is using the camera. Close it and try again.',
+    Insecure: 'The camera only works on a secure (https) page. Open the game from its website link.'
+  }[e.name] || 'The tracking tool could not load. Check your internet connection and try again.';
+  $('error').hidden = false;
+}
+async function start() {
+  const id = ++run; wakeAudio(); $('error').hidden = true; show('game'); state = 'loading';
+  total = left = minutes * 60; score = dist = speed = world = bob = camX = wait = lost = taskTime = safe = hurt = 0; lives = LIVES; things = []; nextAt = 45; hop = -9; eye = 1.6; rest = 0; body = null; lastVideo = -1;
+  stat = { jump: 0, bend: 0, hit: 0, gem: 0 }; tasks = ['jump', 'bend', ...(auto ? [] : ['run'])]; resetMotion();
+  text('score', '0'); text('time', mmss(left)); showLives(); text('cue', ''); text('big', 'Loading… allow the camera if asked');
+  try {
+    if (!video.srcObject) await startCamera();
+    if (id !== run) return stopCamera();
+    await loadTracker(); if (id !== run) return;
+  } catch (e) { if (id === run) fail(e); return; }
+  state = 'ready'; keepAwake(); last = performance.now(); requestAnimationFrame(t => loop(t, id));
+}
+function finish() {
+  const won = left <= 0, steps = M.steps; leave(); state = 'result'; show('result');
+  const key = 'trail-best-' + minutes; let best = 0;
+  try { best = +localStorage.getItem(key) || 0; localStorage.setItem(key, Math.max(best, score)); } catch {}
+  $('title').textContent = won ? 'You finished the trail!' : `Out of hearts in ${WORLDS[world].name}`;
+  $('total').textContent = score; $('text').textContent = score > best ? 'New best score!' : `Best score: ${best}.`;
+  $('stats').replaceChildren(...[['Distance', Math.round(dist) + ' m'], ['Steps', steps], ['Jumped over', stat.jump], ['Bent under', stat.bend], ['Gems', stat.gem], ['Hits', stat.hit]].map(([a, b]) => {
+    const li = document.createElement('li'), x = document.createElement('span'), y = document.createElement('b'); x.textContent = a; y.textContent = b; li.append(x, y); return li; }));
+  beep(won ? [523, 659, 784, 1047] : [392, 330, 262]);
+}
+
+function track(now) {
+  if (video.readyState < 2 || video.currentTime === lastVideo) return 0;
+  const passed = lastVideo < 0 ? 0.03 : Math.min(0.25, Math.max(0.001, video.currentTime - lastVideo)); lastVideo = video.currentTime;
+  const p = tracker.detectForVideo(video, now).landmarks[0], shape = video.videoWidth / video.videoHeight, need = [11, 12, 23, 24, 25, 26, 27, 28];
+  body = p && [11, 12, 23, 24].every(i => (p[i].visibility ?? 1) > 0.35) ? p.map(q => ({ x: (1 - q.x) * shape, y: q.y, v: q.visibility ?? 1 })) : null;
+  if (body) body.full = need.every(i => body[i].v > 0.5 && body[i].y > 0 && body[i].y < 1);
+  return passed;
+}
+function loop(now, id) {
+  if (id !== run) return;
+  const dt = Math.min((now - last) / 1000, 0.1); last = now;
+  let moved = { jumped: false, stepped: false };
+  try { const passed = track(now); if (passed && body && state !== 'ready') moved = readMotion(body, passed); } catch (e) { return fail(e); }
+  if (moved.jumped) hop = 0;
+  if (hop >= 0) { hop += dt / 0.75; if (hop >= 1) hop = -9; }
+  eye += ((M.bending ? 0.85 : 1.6) - eye) * Math.min(1, dt * 12); camX += (M.side * 1.5 - camX) * Math.min(1, dt * 8);
+  if (state === 'ready') ready(dt); else if (state === 'practice') practice(dt, moved); else if (state === 'play') play(dt);
+  if (id !== run) return;
+  draw(); requestAnimationFrame(t => loop(t, id));
+}
+function ready(dt) {
+  if (!body?.full) { wait = 0; text('big', 'Step back until I can see you from head to feet'); return; }
+  wait += dt; text('big', 'Stand still… ' + Math.max(1, Math.ceil(3 - wait)));
+  if (wait >= 3) { M.base = measure(body); state = 'practice'; nextTask(); }
+}
+const TASK = { jump: 'Try it: jump once', bend: 'Try it: bend down', run: 'Now run on the spot!' };
+function nextTask() {
+  taskTime = 0; if (tasks.length) { text('big', TASK[tasks[0]]); say(TASK[tasks[0]]); return; }
+  state = 'play'; text('big', ''); startMusic(); announce(0);
+}
+function practice(dt, moved) {
+  taskTime += dt; const t = tasks[0];
+  const done = t === 'jump' ? moved.jumped : t === 'bend' ? M.bending : cadence() > 1.4;
+  if (taskTime > 0.6 && done || taskTime > 15) { beep([659, 988]); tasks.shift(); nextTask(); }
+}
+function announce(i) { world = i; tempo = 108 + i * 6; text('cue', ''); banner = { t: 2.6, s: `World ${i + 1}: ${WORLDS[i].name}` }; say(WORLDS[i].name); }
+let banner = { t: 0, s: '' };
+
+function addObstacle() {
+  const jump = Math.random() < 0.55, z = nextAt;
+  things.push({ z, need: jump ? 'jump' : 'bend', look: jump ? ['log', 'rocks', 'water'][Math.floor(Math.random() * 3)] : 'beam' });
+  const gap = GAP_SECONDS[world] * TOP_SPEED * (0.85 + Math.random() * 0.3), x = Math.random() < 0.5 ? -1.3 : 1.3;
+  if (Math.random() < 0.75) for (let i = 0; i < 3; i++) things.push({ z: z + gap * 0.42 + i * 1.6, gem: true, x });
+  nextAt += gap;
+}
+function play(dt) {
+  if (!body) { if ((lost += dt) > 1) { text('big', 'Step back into view'); return; } }        // game waits for you
+  else { if (lost > 1) text('big', ''); lost = 0; }
+  left -= dt; text('time', mmss(left)); banner.t -= dt; safe -= dt; hurt = Math.max(0, hurt - dt * 2);
+  const w = Math.min(4, Math.floor((total - left) / total * 5));
+  if (w !== world) { if (lives < LIVES) { lives++; showLives(); } beep([523, 659, 784]); announce(w); rest = Math.min(6, total / 50); }   // short breather and one heart back
+  rest -= dt;
+  const want = auto ? TOP_SPEED * 0.8 : Math.min(1, cadence() / FULL_STEPS) * TOP_SPEED, busy = hop >= 0 || M.bending || M.now - M.bendAt < 0.5 || M.now - M.jumpAt < 1;
+  if (!busy || want > speed) speed += (want - speed) * Math.min(1, dt * (want > speed ? 2.5 : 1));   // keeps speed while you jump or bend
+  dist += speed * dt; bob += speed * dt;
+  while (nextAt < dist + 60) { if (rest > 0) nextAt = Math.max(nextAt, dist + 60 + rest * 4); if (left < 8) break; addObstacle(); }
+  let cue = '';
+  for (const o of things) {
+    const z = o.z - dist;
+    if (o.gem) { if (!o.done && z < 0.6) { o.done = true; if (Math.abs(camX - o.x) < 0.85) { o.got = true; stat.gem++; score += 5; beep([1047, 1319]); } } continue; }
+    if (o.done) continue;
+    const secs = (z - 0.5) / Math.max(speed, 3);
+    if (!o.told && secs < 1.25) { o.told = true; say(o.need === 'jump' ? 'Jump!' : 'Bend!'); beep([o.need === 'jump' ? 880 : 440]); }
+    if (secs < 1.25) cue ||= o.need === 'jump' ? 'JUMP!' : 'BEND!'; else if (secs < 2.6) cue ||= o.need === 'jump' ? '↑' : '↓';
+    if (z < 0.5) {
+      o.since = (o.since ?? 0) + dt;                                             // a move just before or just after also counts
+      const ok = o.need === 'jump' ? M.now - M.jumpAt < 1.1 : M.now - M.bendAt < 0.45;
+      if (ok) { o.done = true; stat[o.need]++; score += 10; beep([659, 988]); banner = { t: 0.9, s: '+10' }; }
+      else if (o.since > 0.25) { o.done = true; hit(); }
+    }
+  }
+  things = things.filter(o => o.z > dist - 3);
+  text('cue', cue); if (lost === 0) text('big', !auto && speed < 1.2 && total - left > 3 ? 'Run on the spot!' : banner.t > 0 ? banner.s : '');
+  text('score', String(score)); $('hurt').style.opacity = hurt;
+  if (left <= 0 || lives <= 0) { score += Math.round(dist / 10); finish(); }
+}
+function hit() { if (safe > 0) return; safe = 1; lives--; stat.hit++; speed *= 0.45; hurt = 1; showLives(); beep([160, 110]); navigator.vibrate?.(150); banner = { t: 1, s: 'Ouch!' }; }
+
+/* ========== DRAWING: a simple 3D view ========== */
+const rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+const mix = (a, b, t) => { const x = rgb(a), y = rgb(b); return '#' + x.map((v, i) => Math.round(v + (y[i] - v) * t).toString(16).padStart(2, '0')).join(''); };
+const rand = n => { const s = Math.sin(n * 127.1) * 43758.5453; return s - Math.floor(s); };
+let F = 1, Y0 = 1, camY = 1.6;
+const px = (x, z) => W / 2 + (x - camX) * F / z, py = (y, z) => Y0 - (y - camY) * F / z;
+function quad(col, pts) { c.fillStyle = col; c.beginPath(); pts.forEach(([x, y, z], i) => i ? c.lineTo(px(x, z), py(y, z)) : c.moveTo(px(x, z), py(y, z))); c.closePath(); c.fill(); }
+function flat(col, x1, x2, z1, z2) { quad(col, [[x1, 0, z1], [x2, 0, z1], [x2, 0, z2], [x1, 0, z2]]); }
+function box(col, dark, x1, x2, y1, y2, z, depth) {
+  if (z + depth > 0.4 && y2 < camY) quad(dark, [[x1, y2, z], [x2, y2, z], [x2, y2, z + depth], [x1, y2, z + depth]]);
+  if (y1 > camY) quad(dark, [[x1, y1, z], [x2, y1, z], [x2, y1, z + depth], [x1, y1, z + depth]]);
+  quad(col, [[x1, y1, z], [x2, y1, z], [x2, y2, z], [x1, y2, z]]);
+}
+function dot(col, x, y, z, r) { c.fillStyle = col; c.beginPath(); c.arc(px(x, z), py(y, z), r * F / z, 0, 7); c.fill(); }
+function prop(v, i, side, z, haze) {
+  const r = rand(i * 2 + (side > 0 ? 1 : 0)), x = side * (3.8 + r * 5), h = 2.6 + rand(i + 77) * 2.4, leaf = haze(v.leaf), stem = haze(v.stem);
+  if (v.prop === 'round') { quad(stem, [[x - 0.15, 0, z], [x + 0.15, 0, z], [x + 0.12, h * 0.6, z], [x - 0.12, h * 0.6, z]]); dot(leaf, x - 0.5, h * 0.75, z, 0.8); dot(leaf, x + 0.5, h * 0.8, z, 0.85); dot(haze(mix(v.leaf, '#ffffff', 0.14)), x, h, z, 0.9); }
+  else if (v.prop === 'pine') { quad(stem, [[x - 0.13, 0, z], [x + 0.13, 0, z], [x + 0.13, 0.8, z], [x - 0.13, 0.8, z]]); for (let k = 0; k < 3; k++) quad(k === 2 ? haze(mix(v.leaf, '#ffffff', 0.35)) : leaf, [[x - 1.2 + k * 0.3, 0.6 + k * h * 0.27, z], [x + 1.2 - k * 0.3, 0.6 + k * h * 0.27, z], [x, 0.6 + (k + 1.7) * h * 0.27, z]]); }
+  else { quad(leaf, [[x - 1.1, 0, z], [x + 1.1, 0, z], [x + 0.7, h, z], [x - 0.5, h * 1.15, z]]); quad(stem, [[x + 0.15, 0, z], [x + 1.1, 0, z], [x + 0.7, h, z], [x + 0.35, h * 1.04, z]]); }
+}
+function obstacle(o, z) {
+  if (z < 0.42) return;
+  if (o.look === 'log') { box('#8a5a33', '#a8743f', -2.5, 2.5, 0, 0.6, z, 0.6); for (const k of [-1.6, 0, 1.6]) quad('#ffb52e', [[k - 0.35, 0.1, z], [k, 0.5, z], [k + 0.35, 0.1, z], [k, 0.25, z]]); }
+  else if (o.look === 'rocks') { for (let i = 0; i < 6; i++) dot(i % 2 ? '#7c8794' : '#929dab', -2.2 + i * 0.88, 0.22, z, 0.45); for (const k of [-1.6, 0, 1.6]) quad('#ffb52e', [[k - 0.3, 0.12, z], [k, 0.48, z], [k + 0.3, 0.12, z], [k, 0.24, z]]); }
+  else if (o.look === 'water') { flat('#fdf9ee', -2.7, 2.7, Math.max(0.42, z - 0.15), z + 1.75); flat('#2f8fdb', -2.6, 2.6, z, z + 1.6); flat('#8fd0ff', -1.8, 0.2, z + 0.5, z + 0.65); flat('#8fd0ff', 0.4, 2, z + 1, z + 1.15); }
+  else {
+    for (const s of [-1, 1]) box('#5a3a6e', '#6d4a83', s * 2.6 - 0.18, s * 2.6 + 0.18, 0, 2.5, z, 0.3);
+    box('#e0457b', '#b42f5e', -2.8, 2.8, 1.35, 1.95, z, 0.4);
+    for (let i = 0; i < 6; i++) quad('#fdf9ee', [[-2.6 + i * 0.95, 1.35, z], [-2.25 + i * 0.95, 1.35, z], [-1.95 + i * 0.95, 1.95, z], [-2.3 + i * 0.95, 1.95, z]]);
+  }
+}
+function gem(o, z, t) {
+  if (z < 0.5 || o.got) return; const y = 1.2 + Math.sin(t * 3 + o.z) * 0.08, w = 0.24;
+  quad('#19d3c5', [[o.x - w, y, z], [o.x, y + 0.34, z], [o.x + w, y, z], [o.x, y - 0.34, z]]); quad('#b9fff6', [[o.x - w, y, z], [o.x, y + 0.34, z], [o.x, y, z]]);
+}
+function draw() {
+  const r = Math.min(devicePixelRatio || 1, 1.5); W = Math.round(view.clientWidth * r); H = Math.round(view.clientHeight * r);
+  if (view.width !== W || view.height !== H) { view.width = W; view.height = H; }
+  const v = WORLDS[world || 0], calm = matchMedia('(prefers-reduced-motion: reduce)').matches, t = performance.now() / 1000;
+  F = Math.max(W * 0.8, H * 0.55); Y0 = H * 0.45;
+  camY = eye + (hop >= 0 ? Math.sin(hop * Math.PI) * 1.1 : 0) + (calm ? 0 : Math.abs(Math.sin(bob * 1.1)) * 0.06);
+  const horizon = Y0 + camY * F / 90, g = c.createLinearGradient(0, 0, 0, horizon); g.addColorStop(0, v.sky[0]); g.addColorStop(1, v.sky[1]); c.fillStyle = g; c.fillRect(0, 0, W, H);
+  c.fillStyle = '#fff6d8'; c.globalAlpha = 0.9; c.beginPath(); c.arc(W * 0.74 - camX * 6, H * 0.17, Math.min(W, H) * 0.07, 0, 7); c.fill(); c.globalAlpha = 1;
+  if (world === 3) { c.fillStyle = '#fff'; for (let i = 0; i < 40; i++) c.fillRect(rand(i) * W, rand(i + 50) * H * 0.36, 2 * r, 2 * r); }
+  c.fillStyle = v.hill; c.beginPath(); c.moveTo(0, horizon + 2); for (let i = 0; i <= 12; i++) c.lineTo(i / 12 * W, horizon - H * (0.03 + rand(i + (world || 0) * 20) * 0.09)); c.lineTo(W, horizon + 2); c.fill();
+  c.fillStyle = v.land[0]; c.fillRect(0, horizon, W, H - horizon);
+  const step = 4, first = Math.floor((dist || 0) / step);
+  for (let i = first + 21; i >= first; i--) {
+    const z1 = Math.max(0.35, i * step - dist), z2 = (i + 1) * step - dist; if (z2 < 0.4) continue;
+    const haze = Math.min(0.75, z1 / 100), a = i & 1;
+    flat(mix(v.land[a], v.sky[1], haze), -90, 90, z1, z2); flat(mix(v.path[a], v.sky[1], haze), -2.5, 2.5, z1, z2);
+  }
+  const items = [];
+  for (let i = first; i < first + 18; i++) for (const s of [-1, 1]) items.push({ z: i * step + rand(i + s) * 3 - dist, prop: i, s });
+  for (const o of things || []) items.push({ z: o.z - dist, o });
+  items.sort((a, b) => b.z - a.z);
+  for (const it of items) { if (it.z < 0.42 || it.z > 72) continue; if (it.o) it.o.gem ? gem(it.o, it.z, t) : obstacle(it.o, it.z); else { const k = Math.min(0.75, it.z / 100); prop(v, it.prop, it.s, it.z, col => mix(col, v.sky[1], k)); } }
+  // your own hands, swinging as you run
+  const u = Math.min(W * 0.17, H * 0.13), swing = calm ? 0 : Math.sin(bob * 1.1) * Math.min(1, (speed || 0) / 4), up = hop >= 0 ? u * 0.9 : 0;
+  c.lineCap = 'round';
+  for (const s of [-1, 1]) {
+    const x = W / 2 + s * Math.min(W * 0.3, u * 2.6), y = H - u * 0.55 + s * swing * u * 0.7 - up;
+    for (const [col, w] of [['#13332f', u * 0.62], ['#ff7043', u * 0.5]]) { c.strokeStyle = col; c.lineWidth = w; c.beginPath(); c.moveTo(x + s * u * 0.7, H + u); c.lineTo(x, y); c.stroke(); }
+    c.fillStyle = '#fdf9ee'; c.strokeStyle = '#13332f'; c.lineWidth = u * 0.06; c.beginPath(); c.arc(x - s * u * 0.05, y - u * 0.1, u * 0.36, 0, 7); c.fill(); c.stroke();
+    c.beginPath(); c.arc(x - s * u * 0.32, y - u * 0.02, u * 0.14, 0, 7); c.fill(); c.stroke();
+    c.beginPath(); for (const k of [-0.1, 0.06]) { c.moveTo(x + s * u * k, y - u * 0.42); c.lineTo(x + s * u * k, y - u * 0.2); } c.stroke();
+  }
+}
+
+/* ========== BUTTONS ========== */
+$('mins').onclick = e => { const b = e.target.closest('button'); if (!b) return; minutes = +b.dataset.min; for (const x of $('mins').children) x.setAttribute('aria-pressed', x === b); };
+$('musicBtn').onclick = () => { musicOn = !musicOn; $('musicBtn').setAttribute('aria-pressed', musicOn); $('musicBtn').textContent = musicOn ? 'Music on' : 'Music off'; };
+$('autoBtn').onclick = () => { auto = !auto; $('autoBtn').setAttribute('aria-pressed', auto); $('autoBtn').textContent = auto ? 'Auto-run on' : 'Auto-run off'; };
+$('play').onclick = $('again').onclick = start;
+$('quit').onclick = $('home').onclick = () => { leave(); show('menu'); };
+</script>
+</body>
+</html>
