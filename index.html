@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Move It! Camera movement game</title>
+<style>
+:root { --floor:#0e3b3d; --deep:#082628; --tape:#ffd23f; --coral:#ff7a59; --chalk:#f4f7f2; --ok:#7be495; }
+* { box-sizing:border-box; margin:0; }
+[hidden] { display:none !important; }
+html,body { height:100%; }
+body { background:var(--floor); color:var(--chalk); font-family:system-ui,"Segoe UI",Roboto,sans-serif; overflow:hidden; }
+button { font:inherit; font-weight:800; color:var(--deep); background:var(--tape); border:0; border-radius:10px; padding:14px 20px; min-height:48px; cursor:pointer; }
+button.quiet { background:transparent; color:var(--chalk); border:2px solid #ffffff66; }
+button:focus-visible { outline:4px solid var(--coral); outline-offset:3px; }
+.screen { position:fixed; inset:0; overflow:auto; display:flex; padding:24px; }
+.inner { margin:auto; width:100%; max-width:480px; display:grid; gap:18px; }
+h1 { font-size:clamp(44px,14vw,76px); font-weight:900; line-height:.95; letter-spacing:-.03em; color:var(--tape); }
+p { line-height:1.5; }
+.row { display:flex; flex-wrap:wrap; gap:10px; }
+.row button { flex:1 1 130px; }
+.levels button { background:transparent; color:var(--chalk); border:2px solid #ffffff66; }
+.levels button[aria-pressed=true] { background:var(--chalk); color:var(--deep); border-color:var(--chalk); }
+.small { font-size:14px; opacity:.85; }
+#error { background:#5b1f14; padding:12px 14px; border-radius:10px; }
+#game { position:fixed; inset:0; display:flex; flex-direction:column; }
+#panel { display:grid; grid-template-columns:auto 1fr; gap:4px 14px; align-items:center; padding:10px 16px; padding-top:max(10px,env(safe-area-inset-top)); }
+#hud { grid-column:1/-1; display:flex; justify-content:space-between; align-items:center; gap:10px; font-weight:800; font-size:18px; font-variant-numeric:tabular-nums; }
+#hud button { padding:6px 14px; min-height:44px; }
+#demo { width:112px; height:132px; }
+#moveName { font-size:clamp(28px,8vw,68px); font-weight:900; line-height:1; color:var(--tape); }
+#hint { font-size:clamp(16px,4vw,26px); line-height:1.25; margin-top:6px; min-height:2.5em; }
+#hint.good { color:var(--ok); font-weight:800; }
+#hint.bad { color:#ffb39f; }
+#bar { grid-column:1/-1; height:8px; background:#ffffff26; border-radius:4px; overflow:hidden; }
+#bar i { display:block; height:100%; width:100%; background:var(--coral); transform-origin:left; }
+#stage { flex:1; min-height:0; min-width:0; position:relative; background:var(--deep); }
+#view { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; }
+#big { position:absolute; inset:0; display:grid; place-items:center; text-align:center; padding:20px; font-size:clamp(28px,8vw,72px); font-weight:900; text-shadow:0 2px 14px #000; pointer-events:none; }
+#scoreBig { font-size:96px; font-weight:900; line-height:1; color:var(--tape); }
+@media (orientation:landscape) {
+  #game { flex-direction:row; }
+  #panel { width:36%; align-content:center; grid-template-columns:1fr; }
+  #demo { width:min(50vh,85%); height:auto; }
+  #moveName { font-size:clamp(28px,5vw,68px); }
+  #hint { font-size:clamp(16px,2vw,26px); }
+}
+</style>
+</head>
+<body>
+
+<section id="menu" class="screen"><div class="inner">
+  <h1>Move It!</h1>
+  <p>Copy the move you see. The camera checks if you got it right.</p>
+  <div class="row levels" id="levels" aria-label="Level">
+    <button data-level="1" aria-pressed="true">Level 1</button>
+    <button data-level="2" aria-pressed="false">Level 2</button>
+    <button data-level="3" aria-pressed="false">Level 3</button>
+  </div>
+  <div class="row">
+    <button id="playBody">Play body moves</button>
+    <button id="playHand">Play finger moves</button>
+  </div>
+  <p id="error" role="alert" hidden></p>
+  <p class="small">Body moves: stand 2 to 3 metres back with your whole body in view. Finger moves: hold one hand about half a metre from the camera. Clear the space around you before jumping.</p>
+  <p class="small">Your video stays on this device. Internet is needed to load the tracking tool.</p>
+</div></section>
+
+<main id="game" hidden>
+  <div id="panel">
+    <div id="hud"><span id="score">0 points</span><span id="time">60s</span><button id="quit" class="quiet">Quit</button></div>
+    <canvas id="demo" width="224" height="264" aria-hidden="true"></canvas>
+    <div><div id="moveName" aria-live="polite"></div><div id="hint"></div></div>
+    <div id="bar"><i></i></div>
+  </div>
+  <div id="stage"><canvas id="view"></canvas><div id="big"></div></div>
+</main>
+
+<section id="result" class="screen" hidden><div class="inner">
+  <h2 id="resultTitle"></h2>
+  <div id="scoreBig"></div>
+  <p id="resultText"></p>
+  <div class="row"><button id="next">Next level</button><button id="again">Play again</button><button id="home" class="quiet">Menu</button></div>
+</div></section>
+
+<video id="video" playsinline muted style="position:fixed;width:1px;height:1px;opacity:0;pointer-events:none"></video>
+
+<script type="module">
+/* ========== SETTINGS: change these to tune the game ========== */
+const ROUND_SECONDS = 60;
+const SECONDS_PER_MOVE = { 1: 9, 2: 7, 3: 5 };
+const LEVELS = {
+  body: {
+    1: ['jump', 'handsUp', 'leftLeg', 'rightLeg'],
+    2: ['jump', 'handsUp', 'leftLeg', 'rightLeg', 'leftHand', 'rightHand', 'armsOut'],
+    3: ['jump', 'handsUp', 'leftLeg', 'rightLeg', 'leftHand', 'rightHand', 'armsOut', 'squat']
+  },
+  hand: {
+    1: ['five', 'fist', 'one', 'two'],
+    2: ['five', 'fist', 'one', 'two', 'three', 'four'],
+    3: ['five', 'fist', 'one', 'two', 'three', 'four', 'thumbsUp']
+  }
+};
+const MOVES = {
+  jump:      { name: 'Jump!',         hint: 'Jump straight up with both feet' },
+  handsUp:   { name: 'Both hands up', hint: 'Lift both hands above your head' },
+  leftLeg:   { name: 'Left leg up',   hint: 'Lift your left knee to hip height' },
+  rightLeg:  { name: 'Right leg up',  hint: 'Lift your right knee to hip height' },
+  leftHand:  { name: 'Left hand up',  hint: 'Only the left hand, above your head' },
+  rightHand: { name: 'Right hand up', hint: 'Only the right hand, above your head' },
+  armsOut:   { name: 'Arms out',      hint: 'Stretch both arms to the sides' },
+  squat:     { name: 'Squat',         hint: 'Bend your knees and sit down low' },
+  five:      { name: 'Open hand',     hint: 'Spread all 5 fingers' },
+  fist:      { name: 'Fist',          hint: 'Close your hand' },
+  one:       { name: 'Show 1',        hint: 'Hold up 1 finger' },
+  two:       { name: 'Show 2',        hint: 'Hold up 2 fingers' },
+  three:     { name: 'Show 3',        hint: 'Hold up 3 fingers' },
+  four:      { name: 'Show 4',        hint: 'Hold up 4 fingers, tuck your thumb in' },
+  thumbsUp:  { name: 'Thumbs up',     hint: 'Close your hand and point your thumb up' }
+};
+
+/* DETECT-START: movement detection */
+// How easy each move is. Sizes are compared with the player's own body.
+const TUNE = {
+  jumpHeight: 0.18,  // smaller = easier jump
+  legHeight: 0.50,   // bigger = easier leg lift
+  squatDepth: 0.30,  // smaller = easier squat
+  armReach: 0.65     // smaller = easier arms out
+};
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+
+// Body measurements while standing still
+function measureBody(p) {
+  const hip = mid(p[23], p[24]), sh = mid(p[11], p[12]);
+  return { hipY: hip.y, ankleL: p[27].y, ankleR: p[28].y, torso: dist(hip, sh),
+           thigh: (dist(p[23], p[25]) + dist(p[24], p[26])) / 2 };
+}
+
+// Returns the set of moves the player is doing right now
+function detectBody(p, base) {
+  const out = new Set(), T = base.torso;
+  const hipY = mid(p[23], p[24]).y;
+  const upL = p[15].y < p[0].y - 0.2 * T, upR = p[16].y < p[0].y - 0.2 * T;
+  const rise = base.hipY - hipY;
+  const feetUp = base.ankleL - p[27].y > 0.08 * T && base.ankleR - p[28].y > 0.08 * T;
+  const kneeL = (p[25].y - p[23].y) / base.thigh, kneeR = (p[26].y - p[24].y) / base.thigh;
+  if (rise > TUNE.jumpHeight * T && feetUp) out.add('jump');
+  if (upL && upR) out.add('handsUp');
+  if (upL && p[16].y > p[12].y) out.add('leftHand');
+  if (upR && p[15].y > p[11].y) out.add('rightHand');
+  if (kneeL < TUNE.legHeight && kneeR > 0.75) out.add('leftLeg');
+  if (kneeR < TUNE.legHeight && kneeL > 0.75) out.add('rightLeg');
+  const level = (w, s) => Math.abs(p[w].y - p[s].y) < 0.35 * T && Math.abs(p[w].x - p[s].x) > TUNE.armReach * T;
+  if (level(15, 11) && level(16, 12)) out.add('armsOut');
+  if (-rise > TUNE.squatDepth * T && Math.abs(p[27].y - base.ankleL) < 0.25 * T && Math.abs(p[28].y - base.ankleR) < 0.25 * T) out.add('squat');
+  return out;
+}
+
+function detectHand(p) {
+  const w = p[0];
+  const long = (tip, pip) => dist(p[tip], w) > dist(p[pip], w) * 1.12;
+  const fingers = [long(8, 6), long(12, 10), long(16, 14), long(20, 18)].filter(Boolean).length;
+  const thumb = dist(p[4], p[17]) > dist(p[2], p[17]) * 1.2;
+  const palm = dist(p[0], p[9]);
+  if (fingers === 0 && p[4].y < p[5].y - 0.25 * palm && p[4].y < p[3].y) return new Set(['thumbsUp']);
+  if (fingers === 0) return new Set(['fist']);
+  return new Set([['', 'one', 'two', 'three', 'four', 'five'][fingers + (thumb ? 1 : 0)]]);
+}
+/* DETECT-END */
+
+/* ========== TRACKING ========== */
+const CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+const MODEL = {
+  body: 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task',
+  hand: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'
+};
+const trackers = {};
+let vision, files;
+async function loadTracker(mode) {
+  if (trackers[mode]) return trackers[mode];
+  vision ??= await import(CDN + '/vision_bundle.mjs');
+  files ??= await vision.FilesetResolver.forVisionTasks(CDN + '/wasm');
+  const Kind = mode === 'body' ? vision.PoseLandmarker : vision.HandLandmarker;
+  const make = delegate => Kind.createFromOptions(files, {
+    baseOptions: { modelAssetPath: MODEL[mode], delegate }, runningMode: 'VIDEO',
+    ...(mode === 'body' ? { numPoses: 1 } : { numHands: 1 })
+  });
+  try { trackers[mode] = await make('GPU'); } catch { trackers[mode] = await make('CPU'); }
+  return trackers[mode];
+}
+async function startCamera() {
+  if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error(), { name: 'Insecure' });
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: false, video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } } });
+  video.srcObject = stream;
+  await video.play();
+}
+function stopCamera() { video.srcObject?.getTracks().forEach(t => t.stop()); video.srcObject = null; }
+
+/* ========== SOUND ========== */
+let audio;
+function beep(notes) {
+  if (!audio) return;
+  notes.forEach((f, i) => {
+    const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + i * 0.1;
+    o.frequency.value = f; o.type = 'triangle';
+    g.gain.setValueAtTime(0.25, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+    o.connect(g).connect(audio.destination); o.start(t); o.stop(t + 0.2);
+  });
+}
+function say(text) {
+  if (!window.speechSynthesis) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text); u.lang = 'en'; speechSynthesis.speak(u);
+}
+
+/* ========== GAME ========== */
+const $ = id => document.getElementById(id);
+const video = $('video'), view = $('view'), vctx = view.getContext('2d'), dctx = $('demo').getContext('2d');
+let state = 'menu', mode = 'body', level = 1, run = 0;
+let score, tried, left, move, moveLeft, armed, held, wrongMove, wrongHeld, pause, base, still, lastPose, countdown, lostFor;
+let last = 0, lastVideoTime = -1, points = null;
+
+function show(name) { for (const s of ['menu', 'game', 'result']) $(s).hidden = s !== name; }
+function hint(text, cls = '') { if ($('hint').textContent !== text) $('hint').textContent = text; $('hint').className = cls; }
+function fail(e) {
+  const text = {
+    NotAllowedError: 'Camera access is blocked. Allow the camera in your browser settings, then try again.',
+    NotFoundError: 'No camera was found on this device.',
+    NotReadableError: 'Another app is using the camera. Close it and try again.',
+    Insecure: 'The camera only works on a secure (https) page. Put this file on GitHub Pages or Netlify and open that link.'
+  }[e.name] || 'The tracking tool could not load. Check your internet connection and try again.';
+  console.error(e); quit(); $('error').textContent = text; $('error').hidden = false;
+}
+
+async function start(m) {
+  mode = m; const id = ++run;
+  $('error').hidden = true;
+  try { audio ??= new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch {}
+  show('game'); state = 'loading'; points = null; lastVideoTime = -1;
+  $('moveName').textContent = 'Get ready'; hint('Allow the camera if your browser asks');
+  $('big').textContent = 'Loading…'; $('score').textContent = '0 points'; $('time').textContent = ROUND_SECONDS + 's';
+  try {
+    if (!video.srcObject) await startCamera();
+    if (id !== run) return stopCamera();
+    await loadTracker(m);
+    if (id !== run) return;
+  } catch (e) { if (id === run) fail(e); return; }
+  score = tried = still = lostFor = 0; left = ROUND_SECONDS; base = lastPose = move = null;
+  state = 'ready'; last = performance.now(); requestAnimationFrame(t => loop(t, id));
+}
+function quit() { run++; state = 'menu'; stopCamera(); window.speechSynthesis?.cancel(); show('menu'); }
+
+function nextMove() {
+  const options = LEVELS[mode][level].filter(m => m !== move);
+  move = options[Math.floor(Math.random() * options.length)];
+  moveLeft = SECONDS_PER_MOVE[level]; armed = false; held = wrongHeld = 0; wrongMove = null;
+  $('moveName').textContent = MOVES[move].name; hint(MOVES[move].hint); $('big').textContent = '';
+  say(MOVES[move].name);
+}
+
+function finish() {
+  state = 'result'; run++; show('result');
+  const key = `moveit-${mode}-${level}`; let best = 0;
+  try { best = +localStorage.getItem(key) || 0; localStorage.setItem(key, Math.max(best, score)); } catch {}
+  $('resultTitle').textContent = `Level ${level} finished`;
+  $('scoreBig').textContent = score;
+  $('resultText').textContent = `You got ${score} of ${tried} moves right. ` + (score > best ? 'New best score!' : `Best score: ${best}.`);
+  $('next').hidden = level === 3; beep([523, 659, 784, 1047]);
+}
+
+// x is scaled by the video shape so distances are the same in both directions
+function track(now) {
+  if (video.readyState < 2 || video.currentTime === lastVideoTime) return false;
+  lastVideoTime = video.currentTime;
+  const r = trackers[mode].detectForVideo(video, now);
+  const aspect = video.videoWidth / video.videoHeight;
+  points = r.landmarks[0]?.map(p => ({ x: p.x * aspect, y: p.y, rawX: p.x, v: p.visibility ?? 1 })) || null;
+  return true;
+}
+function visible(strict) {
+  if (!points) return false;
+  if (mode === 'hand') return true;
+  const need = strict ? [0, 11, 12, 23, 24, 25, 26, 27, 28] : [11, 12, 23, 24, 25, 26];
+  return need.every(i => points[i].v > (strict ? 0.5 : 0.35) && (!strict || (points[i].y > 0 && points[i].y < 1 && points[i].rawX > 0 && points[i].rawX < 1)));
+}
+
+function loop(now, id) {
+  if (id !== run) return;
+  const dt = Math.min((now - last) / 1000, 0.2); last = now;
+  try { if (track(now)) drawView(); } catch (e) { return fail(e); }
+  if (state === 'ready') ready(dt); else if (state === 'play') play(dt);
+  drawDemo(now);
+  if (id === run) requestAnimationFrame(t => loop(t, id));
+}
+
+function ready(dt) {
+  if (!visible(true)) {
+    still = 0; lastPose = null;
+    $('big').textContent = mode === 'body' ? 'Step back until I can see your whole body' : 'Show me one hand';
+    hint(mode === 'body' ? 'Head to feet should be in the picture' : 'Hold it about half a metre away'); return;
+  }
+  const spot = mode === 'body' ? mid(points[23], points[24]) : points[0];
+  if (mode === 'body') {
+    const size = measureBody(points).torso;
+    if (lastPose && dist(spot, lastPose) > 0.15 * size) { still = 0; lastPose = null; }
+    lastPose ??= spot;
+  }
+  still += dt; hint(mode === 'body' ? 'Stand still with your arms down' : 'Keep your hand there');
+  $('big').textContent = Math.max(1, Math.ceil(3 - still));
+  if (still >= 3) { if (mode === 'body') base = measureBody(points); state = 'play'; pause = 0; nextMove(); }
+}
+
+function play(dt) {
+  if (!visible(false)) {
+    lostFor += dt;
+    if (lostFor > 0.6) { $('big').textContent = mode === 'body' ? 'Step back into view' : 'Show me your hand'; return; } // clock pauses
+  } else { if (lostFor > 0.6) $('big').textContent = ''; lostFor = 0; }
+
+  left -= dt; $('time').textContent = Math.max(0, Math.ceil(left)) + 's';
+  if (left <= 0) return finish();
+  if (pause > 0) { pause -= dt; if (pause <= 0) nextMove(); return; }
+
+  moveLeft -= dt;
+  $('bar').firstElementChild.style.transform = `scaleX(${Math.max(0, moveLeft / SECONDS_PER_MOVE[level])})`;
+  if (points && lostFor === 0) {
+    const doing = mode === 'body' ? detectBody(points, base) : detectHand(points);
+    if (mode === 'body' && !doing.size) {           // follow small changes in where the player stands
+      const b = measureBody(points);
+      if (Math.abs(b.hipY - base.hipY) < 0.1 * base.torso) for (const k in base) base[k] += (b[k] - base[k]) * 0.02;
+    }
+    if (!doing.has(move)) { armed = true; held = 0; }
+    else if (armed) held += dt;
+    if (held >= (move === 'jump' ? 0.03 : 0.25)) {
+      score++; tried++; pause = 1.1; $('score').textContent = score + (score === 1 ? ' point' : ' points');
+      hint('Well done!', 'good'); $('big').textContent = '✓'; beep([659, 988]); return;
+    }
+    const other = [...doing].find(m => m !== move && LEVELS[mode][level].includes(m));
+    if (other && !doing.has(move)) {
+      wrongHeld = other === wrongMove ? wrongHeld + dt : 0; wrongMove = other;
+      if (wrongHeld > 0.7) hint(`That was "${MOVES[other].name.replace('!', '')}". ${MOVES[move].hint}`, 'bad');
+    } else wrongHeld = 0;
+  }
+  if (moveLeft <= 0) { tried++; pause = 1.1; hint('Time is up. Try the next one', 'bad'); beep([220]); }
+}
+
+/* ========== DRAWING ========== */
+const BONES = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28],[27,31],[28,32]];
+const FINGERS = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+function drawView() {
+  const w = video.videoWidth, h = video.videoHeight;
+  if (view.width !== w || view.height !== h) { view.width = w; view.height = h; }
+  vctx.save(); vctx.translate(w, 0); vctx.scale(-1, 1);
+  vctx.drawImage(video, 0, 0, w, h);
+  if (points) {
+    vctx.strokeStyle = '#ffd23f'; vctx.fillStyle = '#ff7a59'; vctx.lineWidth = h / 90; vctx.lineCap = 'round';
+    const bones = mode === 'body' ? BONES : FINGERS;
+    for (const [a, b] of bones) {
+      if (Math.min(points[a].v, points[b].v) < 0.35) continue;
+      vctx.beginPath(); vctx.moveTo(points[a].rawX * w, points[a].y * h); vctx.lineTo(points[b].rawX * w, points[b].y * h); vctx.stroke();
+    }
+    for (const i of new Set(bones.flat())) if (points[i].v >= 0.35) {
+      vctx.beginPath(); vctx.arc(points[i].rawX * w, points[i].y * h, h / 80, 0, 7); vctx.fill();
+    }
+  }
+  vctx.restore();
+}
+
+// Demo figure. It works like a mirror: the player's left is on the left.
+const STAND = { y:0, eL:[78,112], hL:[72,150], eR:[146,112], hR:[152,150], kL:[98,196], fL:[94,244], kR:[126,196], fR:[130,244] };
+const POSES = {
+  jump: { y:-26, eL:[70,96], hL:[56,66], eR:[154,96], hR:[168,66] },
+  handsUp: { eL:[76,56], hL:[82,14], eR:[148,56], hR:[142,14] },
+  leftHand: { eL:[76,56], hL:[82,14] }, rightHand: { eR:[148,56], hR:[142,14] },
+  armsOut: { eL:[62,80], hL:[24,80], eR:[162,80], hR:[200,80] },
+  leftLeg: { kL:[74,152], fL:[76,198] }, rightLeg: { kR:[150,152], fR:[148,198] },
+  squat: { y:34, kL:[70,166], fL:[90,210], kR:[154,166], fR:[134,210], eL:[74,104], hL:[64,86], eR:[150,104], hR:[160,86] }
+};
+const HANDS = { fist:[0,0,0,0,0], one:[0,1,0,0,0], two:[0,1,1,0,0], three:[0,1,1,1,0], four:[0,1,1,1,1], five:[1,1,1,1,1], thumbsUp:[1,0,0,0,0] };
+function drawDemo(now) {
+  const c = dctx; c.clearRect(0, 0, 224, 264); c.lineCap = c.lineJoin = 'round'; c.strokeStyle = c.fillStyle = '#f4f7f2';
+  if (mode === 'hand') {
+    const f = HANDS[move] || HANDS.five; c.lineWidth = 24;
+    c.beginPath(); c.roundRect(62, 128, 108, 104, 26); c.fill();
+    f.slice(1).forEach((up, i) => { const x = 76 + i * 27; c.beginPath(); c.moveTo(x, 140); c.lineTo(x, up ? [50, 34, 44, 66][i] : 122); c.stroke(); });
+    if (f[0]) { c.beginPath(); c.moveTo(74, 200); if (move === 'thumbsUp') { c.lineTo(42, 160); c.lineTo(42, 84); } else c.lineTo(24, 142); c.stroke(); }
+    return;
+  }
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const k = !POSES[move] ? 0 : calm ? 1 : Math.min(1, Math.max(0, 0.5 + 0.9 * Math.sin(now / 320)));
+  const to = { ...STAND, ...POSES[move] }, y = to.y * k;
+  const J = n => [STAND[n][0] + (to[n][0] - STAND[n][0]) * k, STAND[n][1] + (to[n][1] - STAND[n][1]) * k + y];
+  const line = (...pts) => { c.beginPath(); pts.forEach((p, i) => i ? c.lineTo(...p) : c.moveTo(...p)); c.stroke(); };
+  c.lineWidth = 14;
+  c.beginPath(); c.arc(112, 44 + y, 20, 0, 7); c.fill();
+  line([92, 80 + y], [132, 80 + y], [124, 148 + y], [100, 148 + y], [92, 80 + y]);
+  line([92, 80 + y], J('eL'), J('hL')); line([132, 80 + y], J('eR'), J('hR'));
+  line([100, 148 + y], J('kL'), J('fL')); line([124, 148 + y], J('kR'), J('fR'));
+}
+
+/* ========== BUTTONS ========== */
+$('levels').onclick = e => {
+  const b = e.target.closest('button'); if (!b) return; setLevel(+b.dataset.level);
+};
+function setLevel(n) { level = n; for (const b of $('levels').children) b.setAttribute('aria-pressed', +b.dataset.level === n); }
+$('playBody').onclick = () => start('body');
+$('playHand').onclick = () => start('hand');
+$('again').onclick = () => start(mode);
+$('next').onclick = () => { setLevel(level + 1); start(mode); };
+$('quit').onclick = $('home').onclick = quit;
+</script>
+</body>
+</html>
