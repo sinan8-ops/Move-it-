@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Balloon Pop: hand aiming camera game</title>
+<style>
+:root { --night:#17305c; --chalk:#fffdf6; --sun:#ffd34d; }
+* { box-sizing:border-box; margin:0; }
+[hidden] { display:none !important; }
+html,body { height:100%; }
+body { background:var(--night); color:var(--chalk); font-family:system-ui,"Segoe UI",Roboto,sans-serif; overflow:hidden; }
+button { font:inherit; font-weight:800; color:var(--night); background:var(--sun); border:0; border-radius:999px; padding:14px 22px; min-height:48px; cursor:pointer; }
+button.quiet, .pick button { background:#1d1a3dcc; color:var(--chalk); border:2px solid #ffffff80; }
+.pick button[aria-pressed=true] { background:var(--chalk); color:var(--night); }
+button:focus-visible { outline:4px solid #4cc9f0; outline-offset:3px; }
+.screen { position:fixed; inset:0; overflow:auto; display:flex; padding:24px; }
+.inner { margin:auto; width:100%; max-width:440px; display:grid; gap:18px; }
+h1 { font-size:clamp(56px,18vw,96px); font-weight:900; line-height:.9; letter-spacing:-.04em; }
+p { line-height:1.5; }
+.row { display:flex; flex-wrap:wrap; gap:10px; }
+.row button { flex:1 1 90px; padding-inline:10px; }
+.small { font-size:14px; opacity:.88; }
+
+#error { background:#8a1f2f; padding:12px 14px; border-radius:12px; }
+#rules { display:grid; gap:8px; padding-left:22px; line-height:1.45; }
+#game { position:fixed; inset:0; background:#000; }
+#view { width:100%; height:100%; display:block; }
+#hud { position:absolute; inset:0 0 auto; display:flex; justify-content:space-between; align-items:center; gap:10px; padding:12px 16px; padding-top:max(12px,env(safe-area-inset-top)); font-size:26px; font-weight:900; font-variant-numeric:tabular-nums; text-shadow:0 1px 6px #0009; }
+#hud button { font-size:16px; padding:6px 16px; min-height:44px; }
+#big { position:absolute; inset:0; display:grid; place-items:center; text-align:center; padding:24px; font-size:clamp(28px,8vw,64px); font-weight:900; line-height:1.15; text-shadow:0 2px 14px #000a,0 0 4px #000a; pointer-events:none; }
+#cam { position:absolute; right:12px; bottom:max(12px,env(safe-area-inset-bottom)); width:112px; border-radius:12px; border:4px solid #ffffff90; background:#000; }
+#cam.on { border-color:#57e389; }
+#total { font-size:112px; font-weight:900; line-height:1; color:var(--sun); }
+</style>
+</head>
+<body>
+<section id="menu" class="screen"><div class="inner">
+  <h1>Balloon Pop</h1>
+  <ol id="rules">
+    <li>Make a pistol with one hand: first finger out, thumb up, other fingers closed.</li>
+    <li>A red cross appears. Move your hand to aim it.</li>
+    <li>Pop the balloons before they reach the ground.</li>
+  </ol>
+  <div class="row pick" id="levels" role="group" aria-label="Speed">
+    <button data-level="1" aria-pressed="true">Easy</button><button data-level="2" aria-pressed="false">Medium</button><button data-level="3" aria-pressed="false">Fast</button>
+  </div>
+  <div class="row pick" id="modes" role="group" aria-label="How to shoot">
+    <button data-mode="auto" aria-pressed="true">Auto shoot</button><button data-mode="thumb" aria-pressed="false">Thumb trigger</button>
+  </div>
+  <p class="small" id="modeText"></p>
+  <button id="play">Play</button>
+  <div class="row pick"><button id="musicBtn" aria-pressed="true">Music on</button></div>
+  <p id="error" role="alert" hidden></p>
+  <p class="small">Prop your phone up and hold your hand about half a metre to one metre from the camera, in good light.</p>
+  <p class="small">Your video stays on this device. Internet is needed to load the tracking tool.</p>
+</div></section>
+<main id="game" hidden>
+  <canvas id="view"></canvas><canvas id="cam" width="224" height="168" aria-hidden="true"></canvas>
+  <div id="hud"><span id="score">0</span><span id="time">60s</span><button id="quit" class="quiet">Quit</button></div>
+  <div id="big" aria-live="polite"></div>
+</main>
+<section id="result" class="screen" hidden><div class="inner">
+  <h2 id="title"></h2><div id="total"></div><p id="text"></p>
+  <div class="row"><button id="again">Play again</button><button id="home" class="quiet">Menu</button></div>
+</div></section>
+<video id="video" playsinline muted style="position:fixed;width:1px;height:1px;opacity:0;pointer-events:none"></video>
+
+<script type="module">
+/* ========== SETTINGS: change these to tune the game ========== */
+const ROUND_SECONDS = 60;
+const SPEED = { 1: { fall: 8, gap: 1.6 }, 2: { fall: 6, gap: 1.1 }, 3: { fall: 4.2, gap: 0.75 } };   // seconds to cross the screen, seconds between balloons
+const BALLOON_SIZE = 0.085;     // bigger = easier
+const AIM_AREA = { left: 0.22, right: 0.78, top: 0.18, bottom: 0.72 };   // part of the camera picture that covers the whole screen
+const AUTO_SECONDS = 0.2;       // how long the cross must stay on a balloon
+const COLORS = ['#f0433a', '#2f80ed', '#22a35a', '#8e4fe0', '#ff8a1f', '#e8469b'];
+const GOLD = '#ffd34d', GOLD_CHANCE = 0.12;
+
+/* ========== SOUND ========== */
+let audio;
+// Must be called from a tap. 'playback' lets iPhones play sound even in silent mode.
+function wakeAudio() {
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch {}
+  try { audio ??= new (window.AudioContext || window.webkitAudioContext)(); } catch { return; }
+  if (audio.state !== 'running') audio.resume().catch(() => {});
+}
+for (const ev of ['touchend', 'click']) document.addEventListener(ev, () => { if (audio) wakeAudio(); });
+function beep(notes) {
+  if (!audio) return;
+  notes.forEach((f, i) => {
+    const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + i * 0.1;
+    o.frequency.value = f; o.type = 'triangle';
+    g.gain.setValueAtTime(0.25, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+    o.connect(g).connect(audio.destination); o.start(t); o.stop(t + 0.2);
+  });
+}
+function say(text) {
+  if (!window.speechSynthesis) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text); u.lang = 'en'; speechSynthesis.speak(u);
+}
+
+// Original background music, made note by note in the browser
+const BPM = { 1: 104, 2: 116, 3: 128 };
+const ROOTS = [130.81, 98, 110, 87.31];                 // one bass note per bar
+const TUNE_NOTES = [0, -1, 2, -1, 4, -1, 2, 1, -1, 3, -1, 2, 4, -1, 1, -1];
+const SCALE = [523.25, 587.33, 659.25, 783.99, 880];
+let musicOn = true, tempo = 116, musicTimer, musicBus, noise;
+function startMusic() {
+  stopMusic(); if (!audio || !musicOn) return; wakeAudio();
+  const bus = musicBus = audio.createGain(); bus.gain.value = 0.6; bus.connect(audio.destination);
+  if (!noise) { noise = audio.createBuffer(1, audio.sampleRate / 5, audio.sampleRate); const d = noise.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }
+  const tone = (type, f, t, len, vol, to) => {
+    const o = audio.createOscillator(), g = audio.createGain(); o.type = type; o.frequency.setValueAtTime(f, t);
+    if (to) o.frequency.exponentialRampToValueAtTime(to, t + len);
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + len); o.connect(g).connect(bus); o.start(t); o.stop(t + len);
+  };
+  const hit = (t, len, vol, cut) => {
+    const n = audio.createBufferSource(), f = audio.createBiquadFilter(), g = audio.createGain(); n.buffer = noise; f.type = 'highpass'; f.frequency.value = cut;
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + len); n.connect(f).connect(g).connect(bus); n.start(t); n.stop(t + len);
+  };
+  tempo = BPM[level]; let n = 0, at = audio.currentTime + 0.1;
+  musicTimer = setInterval(() => {
+    const gap = 60 / tempo / 4;
+    if (audio.state !== 'running') { audio.resume().catch(() => {}); return; }   // phone paused the sound: restart it
+    if (at < audio.currentTime) at = audio.currentTime + 0.05;
+    for (; at < audio.currentTime + 0.25; at += gap, n++) {
+      const b = n % 16, bar = Math.floor(n / 16) % 4;
+      if (b % 4 === 0) tone('sine', 150, at, 0.2, 0.9, 45);
+      if (b % 8 === 4) hit(at, 0.14, 0.35, 1500);
+      if (b % 2 === 0) hit(at, 0.04, 0.16, 7000);
+      if (b % 4 !== 0 && b % 2 === 0) tone('triangle', ROOTS[bar], at, gap * 1.8, 0.6);
+      const k = TUNE_NOTES[(b + bar * 4) % 16]; if (k >= 0) tone('square', SCALE[k], at, gap * 1.5, 0.09);
+    }
+  }, 60);
+}
+function stopMusic() { clearInterval(musicTimer); musicBus?.disconnect(); musicBus = null; }
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopMusic(); else if (state === 'play') { startMusic(); keepAwake(); } });
+
+function pop() {
+  if (!audio) return; const o = audio.createOscillator(), v = audio.createGain(), t = audio.currentTime;
+  o.type = 'square'; o.frequency.setValueAtTime(900, t); o.frequency.exponentialRampToValueAtTime(90, t + 0.09);
+  v.gain.setValueAtTime(0.3, t); v.gain.exponentialRampToValueAtTime(0.001, t + 0.1); o.connect(v).connect(audio.destination); o.start(t); o.stop(t + 0.1);
+}
+
+/* ========== CAMERA AND TRACKING ========== */
+const CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+const MODEL = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+let tracker;
+async function loadTracker() {
+  if (tracker) return;
+  const v = await import(CDN + '/vision_bundle.mjs'), files = await v.FilesetResolver.forVisionTasks(CDN + '/wasm');
+  const make = delegate => v.HandLandmarker.createFromOptions(files, { baseOptions: { modelAssetPath: MODEL, delegate }, runningMode: 'VIDEO', numHands: 1 });
+  try { tracker = await make('GPU'); } catch { tracker = await make('CPU'); }
+}
+async function startCamera() {
+  if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error(), { name: 'Insecure' });
+  video.srcObject = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } } });
+  await video.play();
+}
+function stopCamera() { video.srcObject?.getTracks().forEach(t => t.stop()); video.srcObject = null; }
+let wake = null;
+async function keepAwake() { try { wake = await navigator.wakeLock?.request('screen'); } catch {} }
+
+/* HAND-START: is the hand shaped like a pistol? Uses 3D points, so pointing at the camera works too */
+const d3 = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+const straight = (p, a, b, c, d) => d3(p[a], p[d]) / (d3(p[a], p[b]) + d3(p[b], p[c]) + d3(p[c], p[d]) || 1);   // 1 = straight, small = closed
+function readHand(p) {
+  const index = straight(p, 5, 6, 7, 8), rest = [straight(p, 9, 10, 11, 12), straight(p, 13, 14, 15, 16), straight(p, 17, 18, 19, 20)];
+  const thumb = d3(p[4], p[5]) / (d3(p[0], p[9]) || 1);              // big = thumb up, small = thumb down on the hand
+  const gun = index > 0.86 && rest.filter(r => r < 0.78).length >= 2 && rest.every(r => r < index - 0.05);
+  return { gun, thumbUp: thumb > 0.48, thumbDown: thumb < 0.38 };
+}
+/* HAND-END */
+
+/* ========== GAME ========== */
+const $ = id => document.getElementById(id);
+const video = $('video'), view = $('view'), c = view.getContext('2d'), cam = $('cam'), cc = cam.getContext('2d');
+let state = 'menu', level = 1, mode = 'auto', run = 0, last = 0, lastVideo = -1, W = 1, H = 1;
+let balloons = [], sparks = [], hand = null, aim = null, trail = [], gun = false, gunLost = 9, armed = false, clock = 0, on = null, onTime = 0, cool = 0, shot = 0;
+let score, popped, missed, shots, combo, left, spawnIn, ready;
+
+function show(n) { for (const s of ['menu', 'game', 'result']) $(s).hidden = s !== n; }
+function text(el, t) { if ($(el).textContent !== t) $(el).textContent = t; }
+function leave() { run++; state = 'menu'; stopMusic(); stopCamera(); wake?.release().catch(() => {}); wake = null; }
+function fail(e) {
+  console.error(e); leave(); show('menu');
+  $('error').textContent = {
+    NotAllowedError: 'Camera access is blocked. Allow the camera in your browser settings, then try again.',
+    NotFoundError: 'No camera was found on this device.',
+    NotReadableError: 'Another app is using the camera. Close it and try again.',
+    Insecure: 'The camera only works on a secure (https) page. Open the game from its website link.'
+  }[e.name] || 'The tracking tool could not load. Check your internet connection and try again.';
+  $('error').hidden = false;
+}
+async function start() {
+  const id = ++run; wakeAudio(); $('error').hidden = true; show('game'); state = 'loading';
+  text('big', 'Loading… allow the camera if asked'); text('score', '0'); text('time', ROUND_SECONDS + 's');
+  balloons = []; sparks = []; trail = []; hand = aim = on = null; gun = armed = false; gunLost = 9; score = popped = missed = shots = combo = ready = clock = onTime = cool = shot = 0; left = ROUND_SECONDS; spawnIn = 0.2; lastVideo = -1; draw(0);
+  try {
+    if (!video.srcObject) await startCamera();
+    if (id !== run) return stopCamera();
+    await loadTracker(); if (id !== run) return;
+  } catch (e) { if (id === run) fail(e); return; }
+  cam.height = Math.round(cam.width * video.videoHeight / video.videoWidth);
+  state = 'ready'; keepAwake(); last = performance.now(); requestAnimationFrame(t => loop(t, id));
+}
+function finish() {
+  leave(); state = 'result'; show('result');
+  const key = 'balloon-best-' + level; let best = 0;
+  try { best = +localStorage.getItem(key) || 0; localStorage.setItem(key, Math.max(best, score)); } catch {}
+  $('title').textContent = missed === 0 && popped ? 'You popped them all!' : 'Time is up'; $('total').textContent = score;
+  $('text').textContent = `You popped ${popped} of ${popped + missed} balloons. ` + (mode === 'thumb' && shots ? `Aim: ${Math.round(popped / shots * 100)}%. ` : '') + (score > best ? 'New best score!' : `Best score: ${best}.`);
+  beep([523, 659, 784, 1047]);
+}
+
+function track(now) {
+  if (video.readyState < 2 || video.currentTime === lastVideo) return;
+  const dt = lastVideo < 0 ? 0.03 : Math.min(0.2, Math.max(0.001, video.currentTime - lastVideo)); lastVideo = video.currentTime;
+  const r = tracker.detectForVideo(video, now); hand = r.landmarks[0] || null;
+  const look = hand && readHand(r.worldLandmarks[0]);
+  // the thumb must be up to start; after that it may go down to shoot
+  const ok = look && look.gun && (look.thumbUp || gun);
+  gunLost = ok ? 0 : gunLost + dt; gun = gunLost < 0.3;
+  if (!gun) { aim = null; trail = []; armed = false; return; }
+  if (!hand || !ok) return;
+  const x = 1 - (hand[5].x + hand[8].x) / 2, y = (hand[5].y + hand[8].y) / 2, A = AIM_AREA, fit = v => Math.max(0, Math.min(1, v));
+  const to = { x: fit((x - A.left) / (A.right - A.left)), y: fit((y - A.top) / (A.bottom - A.top)) };
+  if (!aim) aim = to;
+  else { const k = Math.min(0.85, 0.22 + Math.hypot(to.x - aim.x, to.y - aim.y) * 5); aim = { x: aim.x + (to.x - aim.x) * k, y: aim.y + (to.y - aim.y) * k }; }   // steady when slow, quick when fast
+  trail.push({ t: clock, ...aim }); trail = trail.filter(p => clock - p.t < 0.3);
+  if (look.thumbUp) armed = true;
+  else if (look.thumbDown && armed) { armed = false; if (mode === 'thumb' && state === 'play' && cool <= 0) fire(trail.find(p => clock - p.t < 0.14) || aim); }   // aim from just before the thumb moved
+}
+const reach = b => Math.hypot(aim.x * W - b.x, (aim.y * H - b.y) * 0.85) / b.r;
+function fire(at) {
+  shots++; cool = 0.25; shot = 0.12; const x = at.x * W, y = at.y * H;
+  const hit = balloons.map(b => ({ b, d: Math.hypot(x - b.x, (y - b.y) * 0.85) / b.r })).filter(o => o.d < 1.3).sort((a, b) => a.d - b.d)[0]?.b;
+  pop(); if (!hit) { combo = 0; return; }
+  hit.gone = true; popped++; combo++; const pts = hit.gold ? 5 : 1; score += pts; text('score', String(score)); if (hit.gold) beep([784, 988, 1319]);
+  for (let i = 0; i < 14; i++) { const a = i / 14 * 6.28; sparks.push({ x: hit.x, y: hit.y, vx: Math.cos(a) * hit.r * 6, vy: Math.sin(a) * hit.r * 6, r: hit.r * (i % 2 ? 0.2 : 0.12), color: hit.color, life: 0.5 }); }
+  sparks.push({ x: hit.x, y: hit.y, vx: 0, vy: -hit.r * 1.5, text: combo % 10 === 0 ? combo + ' in a row!' : '+' + pts, size: hit.r * 0.8, life: 0.8 });
+}
+function loop(now, id) {
+  if (id !== run) return;
+  const dt = Math.min((now - last) / 1000, 0.1); last = now; clock += dt; cool -= dt; shot -= dt;
+  try { track(now); } catch (e) { return fail(e); }
+  if (state === 'ready') {
+    if (!gun) { ready = 0; text('big', hand ? 'Now make a pistol: first finger out, thumb up' : 'Show me one hand'); }
+    else { ready += dt; text('big', 'Move the red cross! ' + Math.max(1, Math.ceil(3 - ready))); if (ready >= 3) { state = 'play'; text('big', ''); startMusic(); } }
+  } else if (state === 'play') play(dt);
+  if (id !== run) return;
+  draw(dt); requestAnimationFrame(t => loop(t, id));
+}
+function play(dt) {
+  if (gunLost > 3) { text('big', hand ? 'Make a pistol to continue' : 'Show me your hand'); return; }   // game waits for you
+  text('big', gunLost > 0.8 ? 'Make a pistol!' : '');
+  left -= dt; text('time', Math.max(0, Math.ceil(left)) + 's');
+  const s = SPEED[level], hurry = 1 + 0.35 * (1 - left / ROUND_SECONDS); spawnIn -= dt;
+  if (spawnIn <= 0 && left > s.fall / hurry * 0.8) {
+    const gold = Math.random() < GOLD_CHANCE, r = Math.sqrt(W * H) * BALLOON_SIZE * (gold ? 0.75 : 0.9 + Math.random() * 0.25);
+    const x0 = r * 1.4 + Math.random() * (W - r * 2.8);
+    balloons.push({ x: x0, x0, y: -r * 1.3, r, gold, color: gold ? GOLD : COLORS[Math.floor(Math.random() * COLORS.length)], sway: Math.random() * 6, speed: (gold ? 1.25 : 0.9 + Math.random() * 0.2) });
+    spawnIn = s.gap / hurry * (0.8 + Math.random() * 0.4);
+  }
+  for (const b of balloons) {
+    b.y += H / s.fall * hurry * b.speed * dt; b.x = b.x0 + Math.sin(clock * 1.4 + b.sway) * b.r * 0.35;
+    if (b.y > H + b.r) { b.gone = true; missed++; combo = 0; }
+  }
+  if (mode === 'auto' && aim) {
+    const over = balloons.filter(b => !b.gone && reach(b) < 1.05).sort((a, b) => reach(a) - reach(b))[0] || null;
+    if (over !== on) { on = over; onTime = 0; } else if (on) onTime += dt;
+    if (on && onTime >= AUTO_SECONDS && cool <= 0) { fire(aim); on = null; onTime = 0; }
+  } else { on = null; onTime = 0; }
+  balloons = balloons.filter(b => !b.gone);
+  if (left <= 0) finish();
+}
+
+/* ========== DRAWING ========== */
+const LINES = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+function cloud(x, y, s) { c.fillStyle = '#ffffffd0'; c.beginPath(); for (const [a, b, r] of [[-1, 0, 0.6], [0, -0.3, 0.8], [1, 0, 0.6], [0.3, 0.15, 0.7], [-0.4, 0.15, 0.65]]) { c.moveTo(x + a * s + r * s, y + b * s); c.arc(x + a * s, y + b * s, r * s, 0, 7); } c.fill(); }
+function draw(dt) {
+  const q = Math.min(devicePixelRatio || 1, 2), nw = Math.round(view.clientWidth * q), nh = Math.round(view.clientHeight * q);
+  if (view.width !== nw || view.height !== nh) { view.width = nw; view.height = nh; for (const b of balloons) { b.x0 *= nw / W; b.x *= nw / W; b.y *= nh / H; } } W = nw; H = nh;
+  const sky = c.createLinearGradient(0, 0, 0, H); sky.addColorStop(0, '#4d9fe6'); sky.addColorStop(1, '#d4effb'); c.fillStyle = sky; c.fillRect(0, 0, W, H);
+  const u = Math.min(W, H) * 0.09; cloud((W * 0.2 + clock * u * 0.1) % (W + 4 * u) - u, H * 0.2, u); cloud((W * 0.8 + clock * u * 0.07) % (W + 4 * u) - u, H * 0.36, u * 0.75);
+  c.fillStyle = '#8ccf7e'; c.beginPath(); c.ellipse(W * 0.2, H * 1.02, W * 0.7, H * 0.16, 0, 0, 7); c.fill(); c.fillStyle = '#69b862'; c.beginPath(); c.ellipse(W * 0.85, H * 1.04, W * 0.75, H * 0.15, 0, 0, 7); c.fill();
+  for (const b of balloons) {
+    c.strokeStyle = '#ffffffc0'; c.lineWidth = b.r * 0.05; c.beginPath(); c.moveTo(b.x, b.y + b.r * 1.25); c.quadraticCurveTo(b.x + b.r * 0.3, b.y + b.r * 1.8, b.x, b.y + b.r * 2.3); c.stroke();
+    c.fillStyle = b.color; c.beginPath(); c.ellipse(b.x, b.y, b.r, b.r * 1.17, 0, 0, 7); c.fill(); c.beginPath(); c.moveTo(b.x, b.y + b.r * 1.1); c.lineTo(b.x - b.r * 0.16, b.y + b.r * 1.32); c.lineTo(b.x + b.r * 0.16, b.y + b.r * 1.32); c.fill();
+    c.fillStyle = '#ffffff90'; c.beginPath(); c.ellipse(b.x - b.r * 0.38, b.y - b.r * 0.48, b.r * 0.16, b.r * 0.3, 0.5, 0, 7); c.fill();
+    if (b.gold) { c.fillStyle = '#17305c'; c.font = `900 ${b.r}px system-ui,sans-serif`; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText('5', b.x, b.y); }
+  }
+  for (const s of sparks) {
+    s.life -= dt; s.x += s.vx * dt; s.y += s.vy * dt; c.globalAlpha = Math.max(0, Math.min(1, s.life * 2.5));
+    if (s.text) { c.font = `900 ${s.size}px system-ui,sans-serif`; c.textAlign = 'center'; c.textBaseline = 'middle'; c.lineJoin = 'round'; c.strokeStyle = '#17305c'; c.lineWidth = s.size * 0.2; c.strokeText(s.text, s.x, s.y); c.fillStyle = '#fff'; c.fillText(s.text, s.x, s.y); }
+    else { c.fillStyle = s.color; c.beginPath(); c.arc(s.x, s.y, s.r, 0, 7); c.fill(); }
+  }
+  c.globalAlpha = 1; sparks = sparks.filter(s => s.life > 0);
+  if (aim) {                                                          // the red cross
+    const x = aim.x * W, y = aim.y * H, R = Math.min(W, H) * (shot > 0 ? 0.1 : 0.08); c.lineCap = 'round';
+    for (const [col, w] of [['#fff', R * 0.34], ['#e3001b', R * 0.18]]) { c.strokeStyle = col; c.lineWidth = w; c.beginPath(); c.moveTo(x - R, y); c.lineTo(x + R, y); c.moveTo(x, y - R); c.lineTo(x, y + R); c.stroke(); }
+    if (on) { c.strokeStyle = '#e3001b'; c.lineWidth = R * 0.14; c.beginPath(); c.arc(x, y, R * 1.25, -1.57, -1.57 + 6.28 * Math.min(1, onTime / AUTO_SECONDS)); c.stroke(); }
+  }
+  // small camera picture so you can see your hand
+  const w = cam.width, h = cam.height; cc.clearRect(0, 0, w, h); if (video.srcObject) { cc.save(); cc.translate(w, 0); cc.scale(-1, 1); cc.drawImage(video, 0, 0, w, h); cc.restore(); }
+  if (hand) { cc.strokeStyle = gun ? '#57e389' : '#fff'; cc.lineWidth = 4; cc.lineCap = 'round'; cc.beginPath(); for (const [a, b] of LINES) { cc.moveTo((1 - hand[a].x) * w, hand[a].y * h); cc.lineTo((1 - hand[b].x) * w, hand[b].y * h); } cc.stroke(); }
+  cam.className = gun ? 'on' : '';
+}
+
+/* ========== BUTTONS ========== */
+const pick = (id, fn) => $(id).onclick = e => { const b = e.target.closest('button'); if (!b) return; for (const x of $(id).children) x.setAttribute('aria-pressed', x === b); fn(b.dataset); };
+const explain = () => { $('modeText').textContent = mode === 'auto' ? 'Keep the cross on a balloon for a moment and it shoots by itself.' : 'Drop your thumb onto your hand to shoot, then lift it again.'; };
+pick('levels', d => { level = +d.level; }); pick('modes', d => { mode = d.mode; explain(); }); explain();
+$('musicBtn').onclick = () => { musicOn = !musicOn; $('musicBtn').setAttribute('aria-pressed', musicOn); $('musicBtn').textContent = musicOn ? 'Music on' : 'Music off'; };
+$('play').onclick = $('again').onclick = start;
+$('quit').onclick = $('home').onclick = () => { leave(); show('menu'); };
+</script>
+</body>
+</html>
