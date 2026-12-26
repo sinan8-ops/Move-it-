@@ -16,12 +16,15 @@ button.quiet, .pick button { background:#1d1a3dcc; color:var(--chalk); border:2p
 button:focus-visible { outline:4px solid #4cc9f0; outline-offset:3px; }
 .screen { position:fixed; inset:0; overflow:auto; display:flex; padding:24px; }
 .inner { margin:auto; width:100%; max-width:440px; display:grid; gap:18px; }
-h1 { font-size:clamp(60px,20vw,104px); font-weight:900; line-height:.9; letter-spacing:-.04em; }
+h1 { font-size:clamp(56px,18vw,96px); font-weight:900; line-height:.9; letter-spacing:-.04em; }
 p { line-height:1.5; }
 .row { display:flex; flex-wrap:wrap; gap:10px; }
 .row button { flex:1 1 90px; padding-inline:10px; }
 .small { font-size:14px; opacity:.88; }
-#dots { width:100%; height:auto; }
+#rules { list-style:none; padding:0; display:grid; gap:8px; }
+#rules li { display:flex; align-items:center; gap:12px; }
+#rules canvas { width:44px; height:44px; flex:none; }
+#lives { color:#ff5c77; letter-spacing:2px; }
 #error { background:#7a1f3d; padding:12px 14px; border-radius:12px; }
 #game { position:fixed; inset:0; background:#000; }
 #view { width:100%; height:100%; display:block; }
@@ -33,21 +36,25 @@ p { line-height:1.5; }
 </head>
 <body>
 <section id="menu" class="screen"><div class="inner">
-  <canvas id="dots" width="880" height="128" aria-hidden="true"></canvas>
   <h1>Catch!</h1>
-  <p>Balls fall from the top. Touch each one with your hands before it drops. Try to catch them all.</p>
+  <ul id="rules">
+    <li><canvas width="96" height="96"></canvas><span><b>Red ball:</b> catch it, +1 point</span></li>
+    <li><canvas width="96" height="96"></canvas><span><b>Other colours:</b> don't touch, −1 point</span></li>
+    <li><canvas width="96" height="96"></canvas><span><b>Bomb:</b> don't touch, you lose a heart</span></li>
+    <li><canvas width="96" height="96"></canvas><span><b>Branch:</b> jump over it, +3 points</span></li>
+  </ul>
   <div class="row pick" id="levels" role="group" aria-label="Speed">
     <button data-level="1" aria-pressed="true">Easy</button><button data-level="2" aria-pressed="false">Medium</button><button data-level="3" aria-pressed="false">Fast</button>
   </div>
   <button id="play">Play</button>
-  <div class="row pick"><button id="musicBtn" aria-pressed="true">Music on</button></div>
+  <div class="row pick"><button id="musicBtn" aria-pressed="true">Music on</button><button id="jumpBtn" aria-pressed="true">Branches on</button></div>
   <p id="error" role="alert" hidden></p>
-  <p class="small">Stand 1 to 2 metres from the camera so it can see your head, shoulders and hands. Clear the space around you. The gold ball is worth 5 points.</p>
+  <p class="small">Stand 2 to 3 metres from the camera so it can see your whole body, head to feet. Clear the space around you and use a floor that is not slippery. Stop if you feel pain or dizziness.</p>
   <p class="small">Your video stays on this device. Internet is needed to load the tracking tool.</p>
 </div></section>
 <main id="game" hidden>
   <canvas id="view"></canvas>
-  <div id="hud"><span id="score">0</span><span id="time">60s</span><button id="quit" class="quiet">Quit</button></div>
+  <div id="hud"><span id="score">0</span><span id="lives" role="img"></span><span id="time">60s</span><button id="quit" class="quiet">Quit</button></div>
   <div id="big" aria-live="polite"></div>
 </main>
 <section id="result" class="screen" hidden><div class="inner">
@@ -59,13 +66,17 @@ p { line-height:1.5; }
 <script type="module">
 /* ========== SETTINGS: change these to tune the game ========== */
 const ROUND_SECONDS = 60;
-const SPEED = {                 // fall = seconds to cross the screen, gap = seconds between balls
-  1: { fall: 4.2, gap: 1.5 }, 2: { fall: 3.2, gap: 1.0 }, 3: { fall: 2.3, gap: 0.7 }
+const SPEED = {                 // fall = seconds to cross the screen, gap = seconds between balls, branch = seconds between branches
+  1: { fall: 4.4, gap: 1.4, branch: 12 }, 2: { fall: 3.4, gap: 1.0, branch: 9 }, 3: { fall: 2.5, gap: 0.75, branch: 7 }
 };
+const LIVES = 3;
 const BALL_SIZE = 0.055;        // bigger = larger balls
-const HAND_SIZE = 0.40;         // bigger = easier to catch
-const COLORS = ['#ff4d6d', '#4cc9f0', '#57e389', '#b388ff', '#ff9f43'];
-const GOLD = '#ffc933', GOLD_CHANCE = 0.1;
+const HAND_SIZE = 0.42;         // bigger = easier to catch red balls
+const TOUCH_SIZE = 0.20;        // bigger = easier to hit bombs and wrong colours by mistake
+const JUMP_HEIGHT = 0.12;       // smaller = easier jump
+const BRANCH_TIME = 2.4;        // seconds for a branch to reach the player
+const RED = '#f0263f', OTHERS = ['#38b6ff', '#57e389', '#b388ff', '#ffd84d'];
+const CHANCE = { red: 0.52, bomb: 0.18 };   // the rest are other colours
 
 /* ========== SOUND ========== */
 let audio;
@@ -151,7 +162,8 @@ async function keepAwake() { try { wake = await navigator.wakeLock?.request('scr
 const $ = id => document.getElementById(id);
 const video = $('video'), view = $('view'), c = view.getContext('2d');
 let state = 'menu', level = 1, run = 0, last = 0, lastVideo = -1;
-let balls = [], sparks = [], hands = [], body = null, score, caught, missed, combo, left, spawnIn, ready, lost;
+let balls = [], sparks = [], hands = [], body = null, base = null, branch = null, branchesOn = true;
+let lives, wrong, bombs, jumped, branches, branchIn, airAt, offFor, safe, clockNow, score, caught, missed, combo, left, spawnIn, ready, lost;
 let W = 1, H = 1, fit = { x: 0, y: 0, w: 1, h: 1 };
 
 function show(n) { for (const s of ['menu', 'game', 'result']) $(s).hidden = s !== n; }
@@ -175,23 +187,24 @@ async function start() {
     if (id !== run) return stopCamera();
     await loadTracker(); if (id !== run) return;
   } catch (e) { if (id === run) fail(e); return; }
-  balls = []; sparks = []; hands = []; body = null; score = caught = missed = combo = ready = lost = 0; left = ROUND_SECONDS; spawnIn = 0.3; lastVideo = -1;
+  balls = []; sparks = []; hands = []; body = null; base = branch = null; lives = LIVES; score = caught = missed = combo = ready = lost = wrong = bombs = jumped = branches = offFor = safe = clockNow = 0; airAt = -9; branchIn = SPEED[level].branch * 0.6; showLives(); left = ROUND_SECONDS; spawnIn = 0.3; lastVideo = -1;
   state = 'ready'; keepAwake(); last = performance.now(); requestAnimationFrame(t => loop(t, id));
 }
+function showLives() { $('lives').textContent = '♥'.repeat(lives) + '♡'.repeat(LIVES - lives); $('lives').setAttribute('aria-label', lives + ' hearts left'); }
 function finish() {
   leave(); state = 'result'; show('result');
-  const key = 'catch-best-' + level, total = caught + missed; let best = 0;
+  const key = 'catch-red-best-' + level, total = caught + missed; let best = 0;
   try { best = +localStorage.getItem(key) || 0; localStorage.setItem(key, Math.max(best, score)); } catch {}
-  $('title').textContent = missed === 0 && caught ? 'You caught them all!' : 'Time is up';
+  $('title').textContent = lives <= 0 ? 'Out of hearts' : missed === 0 && caught ? 'You caught every red ball!' : 'Time is up';
   $('total').textContent = score;
-  $('text').textContent = `You caught ${caught} of ${total} balls. ` + (score > best ? 'New best score!' : `Best score: ${best}.`);
+  $('text').textContent = `Red balls: ${caught} of ${total}. ` + (branches ? `Branches jumped: ${jumped} of ${branches}. ` : '') + `Bombs hit: ${bombs}. Wrong colours: ${wrong}. ` + (score > best ? 'New best score!' : `Best score: ${best}.`);
   beep([523, 659, 784, 1047]);
 }
 
 function resize() {
   const r = Math.min(devicePixelRatio || 1, 2); W = Math.round(view.clientWidth * r); H = Math.round(view.clientHeight * r);
   if (view.width !== W || view.height !== H) { view.width = W; view.height = H; }
-  const k = Math.max(W / video.videoWidth, H / video.videoHeight), w = video.videoWidth * k, h = video.videoHeight * k;
+  const k = Math.min(W / video.videoWidth, H / video.videoHeight), w = video.videoWidth * k, h = video.videoHeight * k;
   fit = { x: (W - w) / 2, y: (H - h) / 2, w, h };
 }
 function track(now) {
@@ -202,13 +215,47 @@ function track(now) {
   const at = i => ({ x: fit.x + (1 - p[i].x) * fit.w, y: fit.y + p[i].y * fit.h, v: p[i].visibility ?? 1 });
   const a = at(11), b = at(12);
   if (Math.min(a.v, b.v) < 0.4) { body = null; hands = []; return; }
-  body = { x: (a.x + b.x) / 2, size: Math.max(Math.hypot(a.x - b.x, a.y - b.y), H * 0.08) };
+  const hl = at(23), hr = at(24), fl = at(27), fr = at(28);
+  if (Math.min(hl.v, hr.v) < 0.35) { body = null; hands = []; return; }
+  const hip = (hl.y + hr.y) / 2, inside = q => q.v > 0.5 && q.y < fit.y + fit.h && q.y > fit.y;
+  body = { hip, footL: fl.y, footR: fr.y, full: [a, b, hl, hr, fl, fr].every(inside), torso: Math.max(1, hip - (a.y + b.y) / 2), x: (a.x + b.x) / 2, size: Math.max(Math.hypot(a.x - b.x, a.y - b.y), H * 0.08) };
   // middle of each hand = wrist, little finger and index finger
   const old = hands; hands = [[15, 17, 19], [16, 18, 20]].map((ids, n) => {
     const q = ids.map(at); if (q[0].v < 0.3) return null;
     const x = (q[0].x + q[1].x + q[2].x) / 3, y = (q[0].y + q[1].y + q[2].y) / 3;
     return { x, y, px: old[n]?.x ?? x, py: old[n]?.y ?? y };
   });
+}
+// Jump = hips and both feet rise together above the standing position
+function watchJump(dt) {
+  if (!base) return;
+  const rise = base.hip - body.hip, T = base.torso;
+  if (rise > JUMP_HEIGHT * T && base.footL - body.footL > 0.05 * T && base.footR - body.footR > 0.05 * T) airAt = clockNow;
+  const near = Math.abs(rise) < 0.08 * T;
+  offFor = near ? 0 : offFor + dt;
+  if (offFor > 1.2) { base = { ...body }; offFor = 0; }                 // the player moved closer or further away
+  else if (near) for (const k of ['hip', 'footL', 'footR', 'torso']) base[k] += (body[k] - base[k]) * 0.03;
+}
+function loseHeart(x, y) {
+  if (clockNow < safe) return;
+  lives--; combo = 0; safe = clockNow + 1; showLives(); beep([160, 110]); navigator.vibrate?.(150);
+  sparks.push({ x, y, vx: 0, vy: -H * 0.05, text: '−1 ♥', size: H * 0.05, color: '#ff8fa3', life: 1.1 });
+}
+function moveBranch(dt) {
+  if (!branch) {
+    if (!branchesOn || left < BRANCH_TIME + 2 || (branchIn -= dt) > 0) return;
+    branch = { side: Math.random() < 0.5 ? -1 : 1, t: 0, judged: false }; branches++;
+    beep([392, 523]); say('Branch! Get ready'); return;
+  }
+  const was = branch.t; branch.t += dt / BRANCH_TIME; if (was <= 0.74 && branch.t > 0.74) { beep([988]); say('Jump!'); }                                         // t = 1 is the moment it reaches the legs
+  if (!branch.judged && branch.t > 1 + 0.3 / BRANCH_TIME) {             // a jump just before or just after also counts
+    branch.judged = true;
+    if (clockNow - airAt < 0.95) {
+      jumped++; score += 3; $('score').textContent = score; beep([523, 784, 1047]);
+      sparks.push({ x: body.x, y: base.hip, vx: 0, vy: -H * 0.05, text: '+3 Great jump!', size: H * 0.04, color: '#fff', life: 1.1 });
+    } else loseHeart(body.x, base.hip);
+  }
+  if (branch.t > 2.1) { branch = null; branchIn = SPEED[level].branch * (0.8 + Math.random() * 0.4); spawnIn = 0.4; }
 }
 // distance from the ball to the path the hand just moved along, so fast hands still catch
 function gapToHand(b, h) {
@@ -219,16 +266,16 @@ function gapToHand(b, h) {
 function drop() {
   const r = Math.min(W, H) * BALL_SIZE * 1.25, reach = body.size * 1.9;
   const lo = Math.max(r * 1.5, body.x - reach), hi = Math.min(W - r * 1.5, body.x + reach);
-  const gold = Math.random() < GOLD_CHANCE;
-  balls.push({ x: lo + Math.random() * Math.max(0, hi - lo), y: -r, r: gold ? r * 1.15 : r, gold, n: Math.floor(Math.random() * COLORS.length), speed: 0.9 + Math.random() * 0.2 });
+  const roll = Math.random(), kind = roll < CHANCE.red ? 'red' : roll < CHANCE.red + CHANCE.bomb ? 'bomb' : 'other';
+  balls.push({ x: lo + Math.random() * Math.max(0, hi - lo), y: -r, r: kind === 'bomb' ? r * 1.1 : r, kind, n: Math.floor(Math.random() * OTHERS.length), speed: 0.9 + Math.random() * 0.2 });
 }
 function loop(now, id) {
   if (id !== run) return;
   const dt = Math.min((now - last) / 1000, 0.1); last = now;
   resize(); try { track(now); } catch (e) { return fail(e); }
   if (state === 'ready') {
-    if (!body) { ready = 0; $('big').textContent = 'Show me your head, shoulders and hands'; }
-    else { ready += dt; $('big').textContent = Math.max(1, Math.ceil(3 - ready)); if (ready >= 3) { state = 'play'; $('big').textContent = ''; startMusic(); } }
+    if (!body?.full) { ready = 0; $('big').textContent = 'Step back until I can see your head and feet'; }
+    else { ready += dt; $('big').textContent = Math.max(1, Math.ceil(3 - ready)); if (ready >= 3) { state = 'play'; base = { ...body }; $('big').textContent = ''; startMusic(); } }
   } else if (state === 'play') play(dt);
   if (id !== run) return;
   draw(dt); requestAnimationFrame(t => loop(t, id));
@@ -236,36 +283,67 @@ function loop(now, id) {
 function play(dt) {
   if (!body) { if ((lost += dt) > 0.7) { $('big').textContent = 'Step back into view'; return; } }   // game waits for you
   else { if (lost > 0.7) $('big').textContent = ''; lost = 0; }
-  left -= dt; $('time').textContent = Math.max(0, Math.ceil(left)) + 's';
-  const s = SPEED[level], hurry = 1 + 0.35 * (1 - left / ROUND_SECONDS);   // gets a little faster
+  left -= dt; clockNow += dt; $('time').textContent = Math.max(0, Math.ceil(left)) + 's';
+  if (body) { watchJump(dt); moveBranch(dt); }
+  const s = SPEED[level], hurry = 1 + 0.3 * (1 - left / ROUND_SECONDS);   // gets a little faster
   spawnIn -= dt;
-  if (spawnIn <= 0 && body && left > s.fall / hurry) { drop(); spawnIn = s.gap / hurry * (0.8 + Math.random() * 0.4); }
+  if (spawnIn <= 0 && body && !branch && left > s.fall / hurry) { drop(); spawnIn = s.gap / hurry * (0.8 + Math.random() * 0.4); }   // no new balls while a branch comes
   for (const b of balls) {
     b.y += H / s.fall * hurry * b.speed * dt;
-    if (body && hands.some(h => h && gapToHand(b, h) < b.r + body.size * HAND_SIZE)) {
-      b.gone = true; caught++; combo++; const pts = b.gold ? 5 : 1; score += pts; $('score').textContent = score;
-      beep(b.gold ? [784, 988, 1319] : [[523], [587], [659], [784], [880]][b.n]);
-      const color = b.gold ? GOLD : COLORS[b.n];
+    const size = body ? body.size * (b.kind === 'red' ? HAND_SIZE : TOUCH_SIZE) : 0;
+    if (body && hands.some(h => h && gapToHand(b, h) < b.r + size)) {
+      b.gone = true; const color = b.kind === 'red' ? RED : b.kind === 'bomb' ? '#ff9f43' : OTHERS[b.n];
+      let text = '';
+      if (b.kind === 'red') { caught++; combo++; score++; beep([659, 880]); text = combo % 10 === 0 ? combo + ' in a row!' : '+1'; }
+      else if (b.kind === 'other') { wrong++; combo = 0; score = Math.max(0, score - 1); beep([220]); text = '−1'; }
+      else { bombs++; loseHeart(b.x, b.y); }
+      $('score').textContent = score;
       for (let i = 0; i < 12; i++) { const a = i / 12 * 6.28; sparks.push({ x: b.x, y: b.y, vx: Math.cos(a) * b.r * 7, vy: Math.sin(a) * b.r * 7, r: b.r * 0.22, color, life: 0.5 }); }
-      sparks.push({ x: b.x, y: b.y, vx: 0, vy: -b.r * 3, text: combo > 0 && combo % 10 === 0 ? combo + ' in a row!' : '+' + pts, size: b.r * 1.3, color: '#fff', life: 0.8 });
-    } else if (b.y > H + b.r) { b.gone = true; missed++; combo = 0; beep([180]); }
+      if (text) sparks.push({ x: b.x, y: b.y, vx: 0, vy: -b.r * 3, text, size: b.r * 1.3, color: '#fff', life: 0.8 });
+    } else if (b.y > H + b.r) { b.gone = true; if (b.kind === 'red') { missed++; combo = 0; } }
   }
   balls = balls.filter(b => !b.gone);
-  if (left <= 0) finish();
+  if (left <= 0 || lives <= 0) finish();
 }
-function ball(c, x, y, r, color, gold) {
-  c.fillStyle = color; c.beginPath(); c.arc(x, y, r, 0, 7); c.fill();
+// The red ball also has a white star, so it is easy to tell apart without seeing colour
+function ball(c, x, y, r, kind, n) {
+  if (kind === 'bomb') {
+    c.strokeStyle = '#c9b18a'; c.lineWidth = r * 0.16; c.lineCap = 'round'; c.beginPath(); c.moveTo(x + r * 0.5, y - r * 0.75); c.quadraticCurveTo(x + r * 0.8, y - r * 1.35, x + r * 1.15, y - r * 1.15); c.stroke();
+    c.fillStyle = '#ffb02e'; c.beginPath(); for (let i = 0; i < 12; i++) { const a = i * Math.PI / 6, d = r * (i % 2 ? 0.14 : 0.36); c.lineTo(x + r * 1.15 + Math.cos(a) * d, y - r * 1.15 + Math.sin(a) * d); } c.fill();
+  }
+  c.fillStyle = kind === 'red' ? RED : kind === 'bomb' ? '#17161f' : OTHERS[n]; c.beginPath(); c.arc(x, y, r, 0, 7); c.fill();
   c.strokeStyle = '#fff'; c.lineWidth = r * 0.12; c.stroke();
-  c.fillStyle = '#ffffffb0'; c.beginPath(); c.ellipse(x - r * 0.35, y - r * 0.4, r * 0.28, r * 0.17, -0.7, 0, 7); c.fill();
-  if (gold) { c.fillStyle = '#1d1a3d'; c.font = `900 ${r * 1.1}px system-ui,sans-serif`; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText('5', x, y + r * 0.06); }
+  if (kind === 'red') { c.fillStyle = '#fff'; c.beginPath(); for (let i = 0; i < 10; i++) { const a = i * Math.PI / 5 - Math.PI / 2, d = r * (i % 2 ? 0.24 : 0.55); c.lineTo(x + Math.cos(a) * d, y + Math.sin(a) * d); } c.fill(); }
+  else if (kind === 'bomb') { c.strokeStyle = '#ff5c77'; c.lineWidth = r * 0.2; c.lineCap = 'round'; c.beginPath(); for (const k of [-1, 1]) { c.moveTo(x - r * 0.35, y - k * r * 0.35); c.lineTo(x + r * 0.35, y + k * r * 0.35); } c.stroke(); }
+  else { c.fillStyle = '#ffffffb0'; c.beginPath(); c.ellipse(x - r * 0.35, y - r * 0.4, r * 0.28, r * 0.17, -0.7, 0, 7); c.fill(); }
+}
+function twig(c, x, y, len, dir) {
+  c.save(); c.translate(x, y); c.scale(dir, 1); c.lineCap = c.lineJoin = 'round';
+  for (const [col, extra] of [['#fff', len * 0.05], ['#7a4a24', 0]]) {
+    c.strokeStyle = col; c.lineWidth = len * 0.15 + extra; c.beginPath(); c.moveTo(-len / 2, 0); c.lineTo(-len * 0.1, -len * 0.05); c.lineTo(len / 2, len * 0.02); c.stroke();
+    c.lineWidth = len * 0.07 + extra; c.beginPath(); c.moveTo(-len * 0.1, -len * 0.05); c.lineTo(-len * 0.26, -len * 0.27); c.moveTo(len * 0.18, 0); c.lineTo(len * 0.05, -len * 0.24); c.stroke();
+  }
+  c.fillStyle = '#4fae4a'; for (const [a, b, t] of [[-0.3, -0.32, 0.8], [-0.19, -0.33, -0.5], [0.0, -0.29, 0.7], [0.11, -0.28, -0.6]]) { c.beginPath(); c.ellipse(a * len, b * len, len * 0.09, len * 0.045, t, 0, 7); c.fill(); }
+  c.restore();
 }
 function draw(dt) {
+  c.fillStyle = '#1d1a3d'; c.fillRect(0, 0, W, H);
   c.save(); c.translate(W, 0); c.scale(-1, 1); c.drawImage(video, fit.x, fit.y, fit.w, fit.h); c.restore();
   if (body) for (const h of hands) if (h) {
     c.strokeStyle = '#fff'; c.lineWidth = body.size * 0.05; c.fillStyle = '#ffffff30';
     c.beginPath(); c.arc(h.x, h.y, body.size * HAND_SIZE, 0, 7); c.fill(); c.stroke();
   }
-  for (const b of balls) ball(c, b.x, b.y, b.r, b.gold ? GOLD : COLORS[b.n], b.gold);
+  for (const b of balls) ball(c, b.x, b.y, b.r, b.kind, b.n);
+  if (branch && base && state === 'play') {
+    const len = base.torso * 0.95, cx = body ? body.x : W / 2, edge = branch.side < 0 ? -len : W + len;
+    const y = Math.min(H - len * 0.12, (base.footL + base.footR) / 2);
+    twig(c, branch.t <= 1 ? edge + (cx - edge) * branch.t : cx + (cx - edge) * (branch.t - 1), y, len, -branch.side);
+    if (!branch.judged) {
+      const now = branch.t > 0.74, size = Math.min(W * 0.17, H * 0.12) * (now ? 1.25 : 0.8);
+      c.font = `900 ${size}px system-ui,sans-serif`; c.textAlign = 'center'; c.textBaseline = 'middle'; c.strokeStyle = '#1d1a3d'; c.lineWidth = size * 0.18; c.lineJoin = 'round'; c.fillStyle = now ? '#ffc933' : '#fff';
+      const t = now ? 'JUMP!' : 'Get ready…'; c.strokeText(t, W / 2, H * 0.2); c.fillText(t, W / 2, H * 0.2);
+    }
+  }
   for (const s of sparks) {
     s.life -= dt; s.x += s.vx * dt; s.y += s.vy * dt; c.globalAlpha = Math.max(0, Math.min(1, s.life * 2)); c.fillStyle = s.color;
     if (s.text) { c.font = `900 ${s.size}px system-ui,sans-serif`; c.textAlign = 'center'; c.textBaseline = 'middle'; c.strokeStyle = '#1d1a3d'; c.lineWidth = s.size * 0.18; c.strokeText(s.text, s.x, s.y); c.fillText(s.text, s.x, s.y); }
@@ -275,7 +353,10 @@ function draw(dt) {
 }
 
 /* ========== BUTTONS ========== */
-[...COLORS, GOLD].forEach((col, i) => ball($('dots').getContext('2d'), 62 + i * 150, 64, 52, col, i === 5));
+document.querySelectorAll('#rules canvas').forEach((e, i) => {
+  const d = e.getContext('2d'); i === 3 ? twig(d, 48, 58, 78, 1) : ball(d, i === 2 ? 40 : 48, i === 2 ? 58 : 48, i === 2 ? 32 : 38, ['red', 'other', 'bomb'][i], 0);
+});
+$('jumpBtn').onclick = () => { branchesOn = !branchesOn; $('jumpBtn').setAttribute('aria-pressed', branchesOn); $('jumpBtn').textContent = branchesOn ? 'Branches on' : 'Branches off'; };
 $('levels').onclick = e => { const b = e.target.closest('button'); if (!b) return; level = +b.dataset.level; for (const x of $('levels').children) x.setAttribute('aria-pressed', x === b); };
 $('musicBtn').onclick = () => { musicOn = !musicOn; $('musicBtn').setAttribute('aria-pressed', musicOn); $('musicBtn').textContent = musicOn ? 'Music on' : 'Music off'; };
 $('play').onclick = $('again').onclick = start;
