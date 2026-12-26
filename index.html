@@ -19,8 +19,11 @@ h1 { font-size:clamp(44px,14vw,76px); font-weight:900; line-height:.95; letter-s
 p { line-height:1.5; }
 .row { display:flex; flex-wrap:wrap; gap:10px; }
 .row button { flex:1 1 130px; }
+.levels button { flex:1 1 80px; padding:12px 8px; }
+.levels button canvas { display:block; width:64px; height:80px; margin:0 auto 4px; }
+.label { font-weight:800; margin-bottom:-10px; }
 .levels button { background:transparent; color:var(--chalk); border:2px solid #ffffff66; }
-.levels button[aria-pressed=true] { background:var(--chalk); color:var(--deep); border-color:var(--chalk); }
+.levels button[aria-pressed=true] { background:#cfe3dc; color:var(--deep); border-color:var(--chalk); }
 .small { font-size:14px; opacity:.85; }
 #error { background:#5b1f14; padding:12px 14px; border-radius:10px; }
 #game { position:fixed; inset:0; display:flex; flex-direction:column; }
@@ -35,7 +38,7 @@ p { line-height:1.5; }
 #bar { grid-column:1/-1; height:8px; background:#ffffff26; border-radius:4px; overflow:hidden; }
 #bar i { display:block; height:100%; width:100%; background:var(--coral); transform-origin:left; }
 #stage { flex:1; min-height:0; min-width:0; position:relative; background:var(--deep); }
-#view { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; }
+#view { position:absolute; inset:0; width:100%; height:100%; }
 #big { position:absolute; inset:0; display:grid; place-items:center; text-align:center; padding:20px; font-size:clamp(28px,8vw,72px); font-weight:900; text-shadow:0 2px 14px #000; pointer-events:none; }
 #scoreBig { font-size:96px; font-weight:900; line-height:1; color:var(--tape); }
 @media (orientation:landscape) {
@@ -52,7 +55,18 @@ p { line-height:1.5; }
 <section id="menu" class="screen"><div class="inner">
   <h1>Move It!</h1>
   <p>Copy the move you see. The camera checks if you got it right.</p>
-  <div class="row levels" id="levels" aria-label="Level">
+  <p class="label">Your character</p>
+  <div class="row levels" id="looks" role="group" aria-label="Your character">
+    <button data-look="robot" aria-pressed="true"><canvas width="128" height="160"></canvas>Robot</button>
+    <button data-look="fox" aria-pressed="false"><canvas width="128" height="160"></canvas>Fox</button>
+    <button data-look="astro" aria-pressed="false"><canvas width="128" height="160"></canvas>Astronaut</button>
+  </div>
+  <div class="row levels" id="extras">
+    <button id="camBtn" aria-pressed="false">Show real camera</button>
+    <button id="musicBtn" aria-pressed="true">Music on</button>
+  </div>
+  <p class="label">Level</p>
+  <div class="row levels" id="levels" role="group" aria-label="Level">
     <button data-level="1" aria-pressed="true">Level 1</button>
     <button data-level="2" aria-pressed="false">Level 2</button>
     <button data-level="3" aria-pressed="false">Level 3</button>
@@ -91,9 +105,9 @@ const ROUND_SECONDS = 60;
 const SECONDS_PER_MOVE = { 1: 9, 2: 7, 3: 5 };
 const LEVELS = {
   body: {
-    1: ['jump', 'handsUp', 'leftLeg', 'rightLeg'],
-    2: ['jump', 'handsUp', 'leftLeg', 'rightLeg', 'leftHand', 'rightHand', 'armsOut'],
-    3: ['jump', 'handsUp', 'leftLeg', 'rightLeg', 'leftHand', 'rightHand', 'armsOut', 'squat']
+    1: ['jump', 'handsUp', 'leftLeg', 'rightLeg', 'punchLeft', 'punchRight'],
+    2: ['jump', 'handsUp', 'leftLeg', 'rightLeg', 'punchLeft', 'punchRight', 'leftHand', 'rightHand', 'armsOut', 'stepLeft', 'stepRight'],
+    3: ['jump', 'handsUp', 'leftLeg', 'rightLeg', 'punchLeft', 'punchRight', 'leftHand', 'rightHand', 'armsOut', 'stepLeft', 'stepRight', 'squat', 'star', 'handsOnHips']
   },
   hand: {
     1: ['five', 'fist', 'one', 'two'],
@@ -110,6 +124,12 @@ const MOVES = {
   rightHand: { name: 'Right hand up', hint: 'Only the right hand, above your head' },
   armsOut:   { name: 'Arms out',      hint: 'Stretch both arms to the sides' },
   squat:     { name: 'Squat',         hint: 'Bend your knees and sit down low' },
+  punchLeft: { name: 'Punch left',    hint: 'Punch out to the side with your left arm' },
+  punchRight:{ name: 'Punch right',   hint: 'Punch out to the side with your right arm' },
+  stepLeft:  { name: 'Step left',     hint: 'Take one big step to your left' },
+  stepRight: { name: 'Step right',    hint: 'Take one big step to your right' },
+  star:      { name: 'Star',          hint: 'Feet wide, arms up and out' },
+  handsOnHips:{ name: 'Hands on hips', hint: 'Put both hands on your hips, elbows out' },
   five:      { name: 'Open hand',     hint: 'Spread all 5 fingers' },
   fist:      { name: 'Fist',          hint: 'Close your hand' },
   one:       { name: 'Show 1',        hint: 'Hold up 1 finger' },
@@ -125,7 +145,9 @@ const TUNE = {
   jumpHeight: 0.18,  // smaller = easier jump
   legHeight: 0.50,   // bigger = easier leg lift
   squatDepth: 0.30,  // smaller = easier squat
-  armReach: 0.65     // smaller = easier arms out
+  armReach: 0.65,    // smaller = easier arms out and punches
+  stepSize: 0.55,    // smaller = easier side steps
+  starFeet: 0.90     // smaller = easier star
 };
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
@@ -133,7 +155,7 @@ const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 // Body measurements while standing still
 function measureBody(p) {
   const hip = mid(p[23], p[24]), sh = mid(p[11], p[12]);
-  return { hipY: hip.y, ankleL: p[27].y, ankleR: p[28].y, torso: dist(hip, sh),
+  return { hipX: hip.x, hipY: hip.y, ankleL: p[27].y, ankleR: p[28].y, torso: dist(hip, sh),
            thigh: (dist(p[23], p[25]) + dist(p[24], p[26])) / 2 };
 }
 
@@ -152,7 +174,17 @@ function detectBody(p, base) {
   if (kneeL < TUNE.legHeight && kneeR > 0.75) out.add('leftLeg');
   if (kneeR < TUNE.legHeight && kneeL > 0.75) out.add('rightLeg');
   const level = (w, s) => Math.abs(p[w].y - p[s].y) < 0.35 * T && Math.abs(p[w].x - p[s].x) > TUNE.armReach * T;
-  if (level(15, 11) && level(16, 12)) out.add('armsOut');
+  const outL = level(15, 11), outR = level(16, 12);
+  if (outL && outR) out.add('armsOut');
+  if (outL && !outR) out.add('punchLeft');
+  if (outR && !outL) out.add('punchRight');
+  const side = mid(p[23], p[24]).x - base.hipX;   // the camera sees the player's left as +x
+  if (side > TUNE.stepSize * T) out.add('stepLeft');
+  if (side < -TUNE.stepSize * T) out.add('stepRight');
+  const wide = (w, s) => p[w].y < p[s].y - 0.2 * T && Math.abs(p[w].x - p[s].x) > 0.35 * T;
+  if (Math.abs(p[27].x - p[28].x) > TUNE.starFeet * T && wide(15, 11) && wide(16, 12)) out.add('star');
+  const onHip = (w, e, h) => dist(p[w], p[h]) < 0.42 * T && Math.abs(p[e].x - p[h].x) - Math.abs(p[w].x - p[h].x) > 0.18 * T;
+  if (onHip(15, 13, 23) && onHip(16, 14, 24)) out.add('handsOnHips');
   if (-rise > TUNE.squatDepth * T && Math.abs(p[27].y - base.ankleL) < 0.25 * T && Math.abs(p[28].y - base.ankleR) < 0.25 * T) out.add('squat');
   return out;
 }
@@ -215,12 +247,47 @@ function say(text) {
   const u = new SpeechSynthesisUtterance(text); u.lang = 'en'; speechSynthesis.speak(u);
 }
 
+// Original background music, made note by note in the browser
+const BPM = { 1: 104, 2: 116, 3: 128 };
+const ROOTS = [130.81, 98, 110, 87.31];                 // one bass note per bar
+const TUNE_NOTES = [0, -1, 2, -1, 4, -1, 2, 1, -1, 3, -1, 2, 4, -1, 1, -1];
+const SCALE = [523.25, 587.33, 659.25, 783.99, 880];
+let musicOn = true, musicTimer, musicBus, noise;
+function startMusic() {
+  stopMusic(); if (!audio || !musicOn) return; audio.resume();
+  const bus = musicBus = audio.createGain(); bus.gain.value = 0.32; bus.connect(audio.destination);
+  if (!noise) { noise = audio.createBuffer(1, audio.sampleRate / 5, audio.sampleRate); const d = noise.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }
+  const tone = (type, f, t, len, vol, to) => {
+    const o = audio.createOscillator(), g = audio.createGain(); o.type = type; o.frequency.setValueAtTime(f, t);
+    if (to) o.frequency.exponentialRampToValueAtTime(to, t + len);
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + len); o.connect(g).connect(bus); o.start(t); o.stop(t + len);
+  };
+  const hit = (t, len, vol, cut) => {
+    const n = audio.createBufferSource(), f = audio.createBiquadFilter(), g = audio.createGain(); n.buffer = noise; f.type = 'highpass'; f.frequency.value = cut;
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + len); n.connect(f).connect(g).connect(bus); n.start(t); n.stop(t + len);
+  };
+  const gap = 60 / BPM[level] / 4; let n = 0, at = audio.currentTime + 0.1;
+  musicTimer = setInterval(() => {
+    if (at < audio.currentTime) at = audio.currentTime + 0.05;
+    for (; at < audio.currentTime + 0.25; at += gap, n++) {
+      const b = n % 16, bar = Math.floor(n / 16) % 4;
+      if (b % 4 === 0) tone('sine', 150, at, 0.2, 0.9, 45);
+      if (b % 8 === 4) hit(at, 0.14, 0.35, 1500);
+      if (b % 2 === 0) hit(at, 0.04, 0.16, 7000);
+      if (b % 4 !== 0 && b % 2 === 0) tone('triangle', ROOTS[bar], at, gap * 1.8, 0.6);
+      const k = TUNE_NOTES[(b + bar * 4) % 16]; if (k >= 0) tone('square', SCALE[k], at, gap * 1.5, 0.09);
+    }
+  }, 60);
+}
+function stopMusic() { clearInterval(musicTimer); musicBus?.disconnect(); musicBus = null; }
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopMusic(); else if (state === 'play') startMusic(); });
+
 /* ========== GAME ========== */
 const $ = id => document.getElementById(id);
 const video = $('video'), view = $('view'), vctx = view.getContext('2d'), dctx = $('demo').getContext('2d');
 let state = 'menu', mode = 'body', level = 1, run = 0;
 let score, tried, left, move, moveLeft, armed, held, wrongMove, wrongHeld, pause, base, still, lastPose, countdown, lostFor;
-let last = 0, lastVideoTime = -1, points = null;
+let last = 0, lastVideoTime = -1, points = null, smooth = null, look = 'robot', showCamera = false;
 
 function show(name) { for (const s of ['menu', 'game', 'result']) $(s).hidden = s !== name; }
 function hint(text, cls = '') { if ($('hint').textContent !== text) $('hint').textContent = text; $('hint').className = cls; }
@@ -238,7 +305,7 @@ async function start(m) {
   mode = m; const id = ++run;
   $('error').hidden = true;
   try { audio ??= new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch {}
-  show('game'); state = 'loading'; points = null; lastVideoTime = -1;
+  show('game'); state = 'loading'; points = smooth = null; lastVideoTime = -1;
   $('moveName').textContent = 'Get ready'; hint('Allow the camera if your browser asks');
   $('big').textContent = 'Loading…'; $('score').textContent = '0 points'; $('time').textContent = ROUND_SECONDS + 's';
   try {
@@ -250,18 +317,19 @@ async function start(m) {
   score = tried = still = lostFor = 0; left = ROUND_SECONDS; base = lastPose = move = null;
   state = 'ready'; last = performance.now(); requestAnimationFrame(t => loop(t, id));
 }
-function quit() { run++; state = 'menu'; stopCamera(); window.speechSynthesis?.cancel(); show('menu'); }
+function quit() { run++; stopMusic(); state = 'menu'; stopCamera(); window.speechSynthesis?.cancel(); show('menu'); }
 
 function nextMove() {
   const options = LEVELS[mode][level].filter(m => m !== move);
   move = options[Math.floor(Math.random() * options.length)];
+  if (mode === 'body' && points) base.hipX = mid(points[23], points[24]).x;   // side steps start from here
   moveLeft = SECONDS_PER_MOVE[level]; armed = false; held = wrongHeld = 0; wrongMove = null;
   $('moveName').textContent = MOVES[move].name; hint(MOVES[move].hint); $('big').textContent = '';
   say(MOVES[move].name);
 }
 
 function finish() {
-  state = 'result'; run++; show('result');
+  state = 'result'; run++; stopMusic(); show('result');
   const key = `moveit-${mode}-${level}`; let best = 0;
   try { best = +localStorage.getItem(key) || 0; localStorage.setItem(key, Math.max(best, score)); } catch {}
   $('resultTitle').textContent = `Level ${level} finished`;
@@ -277,6 +345,8 @@ function track(now) {
   const r = trackers[mode].detectForVideo(video, now);
   const aspect = video.videoWidth / video.videoHeight;
   points = r.landmarks[0]?.map(p => ({ x: p.x * aspect, y: p.y, rawX: p.x, v: p.visibility ?? 1 })) || null;
+  if (!points) smooth = null;
+  else smooth = points.map((p, i) => { const o = smooth?.[i]; return o ? { x: o.x + (p.rawX - o.x) * 0.55, y: o.y + (p.y - o.y) * 0.55 } : { x: p.rawX, y: p.y }; });
   return true;
 }
 function visible(strict) {
@@ -309,7 +379,7 @@ function ready(dt) {
   }
   still += dt; hint(mode === 'body' ? 'Stand still with your arms down' : 'Keep your hand there');
   $('big').textContent = Math.max(1, Math.ceil(3 - still));
-  if (still >= 3) { if (mode === 'body') base = measureBody(points); state = 'play'; pause = 0; nextMove(); }
+  if (still >= 3) { if (mode === 'body') base = measureBody(points); state = 'play'; pause = 0; startMusic(); nextMove(); }
 }
 
 function play(dt) {
@@ -349,22 +419,105 @@ function play(dt) {
 const BONES = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28],[27,31],[28,32]];
 const FINGERS = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
 function drawView() {
-  const w = video.videoWidth, h = video.videoHeight;
-  if (view.width !== w || view.height !== h) { view.width = w; view.height = h; }
-  vctx.save(); vctx.translate(w, 0); vctx.scale(-1, 1);
-  vctx.drawImage(video, 0, 0, w, h);
-  if (points) {
-    vctx.strokeStyle = '#ffd23f'; vctx.fillStyle = '#ff7a59'; vctx.lineWidth = h / 90; vctx.lineCap = 'round';
-    const bones = mode === 'body' ? BONES : FINGERS;
-    for (const [a, b] of bones) {
-      if (Math.min(points[a].v, points[b].v) < 0.35) continue;
-      vctx.beginPath(); vctx.moveTo(points[a].rawX * w, points[a].y * h); vctx.lineTo(points[b].rawX * w, points[b].y * h); vctx.stroke();
-    }
-    for (const i of new Set(bones.flat())) if (points[i].v >= 0.35) {
-      vctx.beginPath(); vctx.arc(points[i].rawX * w, points[i].y * h, h / 80, 0, 7); vctx.fill();
-    }
+  const ratio = Math.min(devicePixelRatio || 1, 2), W = Math.round(view.clientWidth * ratio), H = Math.round(view.clientHeight * ratio);
+  if (view.width !== W || view.height !== H) { view.width = W; view.height = H; }
+  const k = Math.min(W / video.videoWidth, H / video.videoHeight), w = video.videoWidth * k, h = video.videoHeight * k, ox = (W - w) / 2, oy = (H - h) / 2;
+  const q = smooth?.map(p => ({ x: ox + (1 - p.x) * w, y: oy + p.y * h }));   // mirrored, like a real mirror
+  vctx.clearRect(0, 0, W, H);
+  if (!showCamera) {
+    drawScene(vctx, W, H);
+    if (q) mode === 'body' ? drawAvatar(vctx, q, look, pause > 0) : drawGlove(vctx, q, look);
+    return;
   }
-  vctx.restore();
+  vctx.save(); vctx.translate(ox + w, oy); vctx.scale(-1, 1); vctx.drawImage(video, 0, 0, w, h); vctx.restore();
+  if (!q) return;
+  vctx.strokeStyle = '#ffd23f'; vctx.fillStyle = '#ff7a59'; vctx.lineWidth = h / 90; vctx.lineCap = 'round';
+  const bones = mode === 'body' ? BONES : FINGERS, ok = i => points[i].v >= 0.35;
+  for (const [a, b] of bones) if (ok(a) && ok(b)) { vctx.beginPath(); vctx.moveTo(q[a].x, q[a].y); vctx.lineTo(q[b].x, q[b].y); vctx.stroke(); }
+  for (const i of new Set(bones.flat())) if (ok(i)) { vctx.beginPath(); vctx.arc(q[i].x, q[i].y, h / 80, 0, 7); vctx.fill(); }
+}
+function drawScene(c, W, H) {
+  c.fillStyle = '#1f6f78'; c.fillRect(0, 0, W, H);
+  c.fillStyle = '#2a828a'; c.beginPath(); c.arc(W / 2, H * 0.72, Math.min(W, H) * 0.62, 0, 7); c.fill();
+  c.fillStyle = '#d99a5b'; c.fillRect(0, H * 0.78, W, H);
+  c.fillStyle = '#ffd23f'; c.fillRect(0, H * 0.78, W, H * 0.012);
+}
+
+/* ========== AVATARS ========== */
+const INK = '#14262b';
+const LOOKS = {
+  robot: { arm: '#7f9db0', body: '#b9ced9', leg: '#7f9db0', hand: '#ff7a59', shoe: '#ff7a59' },
+  fox:   { arm: '#3f6fd8', body: '#3f6fd8', leg: '#33415f', hand: '#f0803c', shoe: '#f4f7f2' },
+  astro: { arm: '#eef2f5', body: '#eef2f5', leg: '#eef2f5', hand: '#ff9d3c', shoe: '#ff9d3c' }
+};
+// q = body points in canvas pixels, already mirrored
+function drawAvatar(c, q, kind, happy) {
+  const L = LOOKS[kind], sh = mid(q[11], q[12]), hip = mid(q[23], q[24]);
+  const T = Math.max(dist(sh, hip), dist(q[11], q[12]) * 1.1), edge = T * 0.05;
+  c.save(); c.lineCap = c.lineJoin = 'round';
+  const tube = (color, width, ...pts) => {
+    for (const [col, w] of [[INK, width + edge * 2], [color, width]]) {
+      c.strokeStyle = col; c.lineWidth = w; c.beginPath(); pts.forEach((p, i) => i ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y)); c.stroke();
+    }
+  };
+  const ball = (p, rad, color) => { c.fillStyle = color; c.strokeStyle = INK; c.lineWidth = edge; c.beginPath(); c.arc(p.x, p.y, rad, 0, 7); c.fill(); c.stroke(); };
+  if (kind === 'fox') {
+    c.strokeStyle = INK; const tail = (w, col) => { c.strokeStyle = col; c.lineWidth = w; c.beginPath(); c.moveTo(hip.x, hip.y); c.quadraticCurveTo(hip.x + T * 0.9, hip.y + T * 0.35, hip.x + T * 0.85, hip.y - T * 0.35); c.stroke(); };
+    tail(T * 0.32, INK); tail(T * 0.22, '#f0803c');
+  }
+  for (const [h, k, a, toe] of [[23, 25, 27, 31], [24, 26, 28, 32]]) {
+    tube(L.leg, T * 0.24, q[h], q[k], q[a]);
+    const d = dist(q[toe], q[a]) || 1, foot = { x: q[a].x + (q[toe].x - q[a].x) / d * T * 0.2, y: q[a].y + (q[toe].y - q[a].y) / d * T * 0.12 };
+    tube(L.shoe, T * 0.24, q[a], foot);
+  }
+  // body
+  tube(L.body, T * 0.3, q[11], q[12], q[24], q[23], q[11]);
+  c.fillStyle = L.body; c.beginPath(); [11, 12, 24, 23].forEach((i, n) => n ? c.lineTo(q[i].x, q[i].y) : c.moveTo(q[i].x, q[i].y)); c.closePath(); c.fill();
+  const chest = { x: sh.x * 0.6 + hip.x * 0.4, y: sh.y * 0.6 + hip.y * 0.4 };
+  if (kind === 'robot') { ball(chest, T * 0.15, '#ffd23f'); }
+  if (kind === 'fox') { c.fillStyle = '#ffd23f'; c.fillRect(chest.x - T * 0.28, chest.y - T * 0.05, T * 0.56, T * 0.13); }
+  if (kind === 'astro') { c.fillStyle = INK; c.beginPath(); c.roundRect(chest.x - T * 0.2, chest.y - T * 0.12, T * 0.4, T * 0.26, T * 0.05); c.fill(); ['#ff7a59', '#ffd23f', '#7be495'].forEach((col, i) => { c.fillStyle = col; c.beginPath(); c.arc(chest.x + (i - 1) * T * 0.115, chest.y + T * 0.01, T * 0.04, 0, 7); c.fill(); }); }
+  // head
+  const ears = mid(q[7], q[8]), tilt = Math.max(-0.5, Math.min(0.5, Math.atan2(q[8].y - q[7].y, Math.max(q[8].x - q[7].x, T * 0.2)))), R = T * 0.42;
+  tube(L.arm, T * 0.16, sh, ears);
+  c.save(); c.translate(ears.x, ears.y); c.rotate(tilt); c.strokeStyle = INK; c.lineWidth = edge;
+  const shape = (color, path) => { c.fillStyle = color; c.beginPath(); path(); c.fill(); c.stroke(); };
+  const face = (eye, color) => {
+    c.fillStyle = color; for (const s of [-1, 1]) { c.beginPath(); c.arc(s * R * 0.36, -R * 0.1, eye, 0, 7); c.fill(); }
+    c.strokeStyle = color; c.lineWidth = edge; c.beginPath(); c.arc(0, R * 0.22, R * (happy ? 0.34 : 0.22), 0.15 * Math.PI, 0.85 * Math.PI); c.stroke();
+  };
+  if (kind === 'robot') {
+    c.beginPath(); c.moveTo(0, -R); c.lineTo(0, -R * 1.45); c.stroke(); shape('#ffd23f', () => c.arc(0, -R * 1.5, R * 0.16, 0, 7));
+    shape('#b9ced9', () => c.roundRect(-R * 1.05, -R, R * 2.1, R * 1.9, R * 0.35));
+    shape(INK, () => c.roundRect(-R * 0.8, -R * 0.6, R * 1.6, R * 1.2, R * 0.25)); face(R * 0.15, '#7bf0e0');
+  } else if (kind === 'fox') {
+    for (const s of [-1, 1]) shape('#f0803c', () => { c.moveTo(s * R * 0.95, -R * 0.25); c.lineTo(s * R * 0.9, -R * 1.5); c.lineTo(s * R * 0.15, -R * 0.85); c.closePath(); });
+    shape('#f0803c', () => c.ellipse(0, 0, R * 1.05, R * 0.95, 0, 0, 7));
+    c.fillStyle = '#fff3e4'; c.beginPath(); c.ellipse(0, R * 0.45, R * 0.62, R * 0.42, 0, 0, 7); c.fill();
+    face(R * 0.12, INK); c.fillStyle = INK; c.beginPath(); c.ellipse(0, R * 0.2, R * 0.15, R * 0.1, 0, 0, 7); c.fill();
+  } else {
+    shape('#eef2f5', () => c.arc(0, 0, R * 1.15, 0, 7));
+    shape('#28466b', () => c.ellipse(0, 0, R * 0.88, R * 0.75, 0, 0, 7)); face(R * 0.12, '#ffd23f');
+    c.strokeStyle = '#ffffff88'; c.lineWidth = edge; c.beginPath(); c.arc(0, 0, R * 0.66, 1.1 * Math.PI, 1.35 * Math.PI); c.stroke();
+  }
+  c.restore();
+  for (const [s, e, w] of [[11, 13, 15], [12, 14, 16]]) { tube(L.arm, T * 0.19, q[s], q[e], q[w]); ball(q[w], T * 0.15, L.hand); }
+  c.restore();
+}
+function drawGlove(c, q, kind) {
+  const w = dist(q[0], q[9]) * 0.26, chains = [[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16], [17, 18, 19, 20]];
+  c.save(); c.lineCap = c.lineJoin = 'round';
+  for (const [color, extra] of [[INK, w * 0.4], [LOOKS[kind].hand, 0]]) {
+    c.strokeStyle = c.fillStyle = color; c.lineWidth = w + extra;
+    c.beginPath(); [0, 1, 5, 9, 13, 17].forEach((i, n) => n ? c.lineTo(q[i].x, q[i].y) : c.moveTo(q[i].x, q[i].y)); c.closePath(); c.fill(); c.stroke();
+    for (const ch of chains) { c.beginPath(); ch.forEach((i, n) => n ? c.lineTo(q[i].x, q[i].y) : c.moveTo(q[i].x, q[i].y)); c.stroke(); }
+  }
+  c.restore();
+}
+const SAMPLE = { 7:[56,40], 8:[72,40], 11:[46,68], 12:[82,68], 13:[34,84], 14:[94,84], 15:[28,102], 16:[100,102], 23:[54,104], 24:[74,104], 25:[52,124], 26:[76,124], 27:[51,142], 28:[77,142], 31:[46,146], 32:[82,146] };
+for (const b of $('looks').children) {
+  const q = []; for (const i in SAMPLE) q[i] = { x: SAMPLE[i][0], y: SAMPLE[i][1] };
+  drawAvatar(b.firstElementChild.getContext('2d'), q, b.dataset.look, true);
 }
 
 // Demo figure. It works like a mirror: the player's left is on the left.
@@ -375,6 +528,10 @@ const POSES = {
   leftHand: { eL:[76,56], hL:[82,14] }, rightHand: { eR:[148,56], hR:[142,14] },
   armsOut: { eL:[62,80], hL:[24,80], eR:[162,80], hR:[200,80] },
   leftLeg: { kL:[74,152], fL:[76,198] }, rightLeg: { kR:[150,152], fR:[148,198] },
+  punchLeft: { eL:[62,82], hL:[24,82] }, punchRight: { eR:[162,82], hR:[200,82] },
+  stepLeft: { x:-44 }, stepRight: { x:44 },
+  star: { eL:[66,58], hL:[36,28], eR:[158,58], hR:[188,28], kL:[80,192], fL:[56,240], kR:[144,192], fR:[168,240] },
+  handsOnHips: { eL:[56,116], hL:[92,140], eR:[168,116], hR:[132,140] },
   squat: { y:34, kL:[70,166], fL:[90,210], kR:[154,166], fR:[134,210], eL:[74,104], hL:[64,86], eR:[150,104], hR:[160,86] }
 };
 const HANDS = { fist:[0,0,0,0,0], one:[0,1,0,0,0], two:[0,1,1,0,0], three:[0,1,1,1,0], four:[0,1,1,1,1], five:[1,1,1,1,1], thumbsUp:[1,0,0,0,0] };
@@ -389,14 +546,14 @@ function drawDemo(now) {
   }
   const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const k = !POSES[move] ? 0 : calm ? 1 : Math.min(1, Math.max(0, 0.5 + 0.9 * Math.sin(now / 320)));
-  const to = { ...STAND, ...POSES[move] }, y = to.y * k;
+  const to = { ...STAND, ...POSES[move] }, y = to.y * k; c.save(); c.translate((to.x || 0) * k, 0);
   const J = n => [STAND[n][0] + (to[n][0] - STAND[n][0]) * k, STAND[n][1] + (to[n][1] - STAND[n][1]) * k + y];
   const line = (...pts) => { c.beginPath(); pts.forEach((p, i) => i ? c.lineTo(...p) : c.moveTo(...p)); c.stroke(); };
   c.lineWidth = 14;
   c.beginPath(); c.arc(112, 44 + y, 20, 0, 7); c.fill();
   line([92, 80 + y], [132, 80 + y], [124, 148 + y], [100, 148 + y], [92, 80 + y]);
   line([92, 80 + y], J('eL'), J('hL')); line([132, 80 + y], J('eR'), J('hR'));
-  line([100, 148 + y], J('kL'), J('fL')); line([124, 148 + y], J('kR'), J('fR'));
+  line([100, 148 + y], J('kL'), J('fL')); line([124, 148 + y], J('kR'), J('fR')); c.restore();
 }
 
 /* ========== BUTTONS ========== */
@@ -404,6 +561,12 @@ $('levels').onclick = e => {
   const b = e.target.closest('button'); if (!b) return; setLevel(+b.dataset.level);
 };
 function setLevel(n) { level = n; for (const b of $('levels').children) b.setAttribute('aria-pressed', +b.dataset.level === n); }
+$('looks').onclick = e => {
+  const b = e.target.closest('button'); if (!b) return; look = b.dataset.look;
+  for (const x of $('looks').children) x.setAttribute('aria-pressed', x === b);
+};
+$('camBtn').onclick = () => { showCamera = !showCamera; $('camBtn').setAttribute('aria-pressed', showCamera); };
+$('musicBtn').onclick = () => { musicOn = !musicOn; $('musicBtn').setAttribute('aria-pressed', musicOn); $('musicBtn').textContent = musicOn ? 'Music on' : 'Music off'; };
 $('playBody').onclick = () => start('body');
 $('playHand').onclick = () => start('hand');
 $('again').onclick = () => start(mode);
