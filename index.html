@@ -21,6 +21,14 @@ p { line-height:1.5; }
 .row button { flex:1 1 130px; }
 .levels button { flex:1 1 80px; padding:12px 8px; }
 .levels button canvas { display:block; width:64px; height:80px; margin:0 auto 4px; }
+#big.top { place-items:start center; padding-top:10px; font-size:clamp(56px,17vw,130px); line-height:1; }
+#hudBtns { display:flex; gap:8px; }
+#list { display:grid; gap:0; padding:0; list-style:none; font-variant-numeric:tabular-nums; }
+#list li { display:flex; justify-content:space-between; gap:12px; padding:9px 0; border-bottom:1px solid #ffffff2e; }
+a.btn { display:block; text-align:center; text-decoration:none; font-weight:800; color:var(--deep); background:var(--ok); border-radius:10px; padding:14px 20px; }
+summary { cursor:pointer; font-weight:700; padding:8px 0; }
+details ol { padding-left:22px; line-height:1.6; }
+h2 { font-size:24px; }
 .label { font-weight:800; margin-bottom:-10px; }
 .levels button { background:transparent; color:var(--chalk); border:2px solid #ffffff66; }
 .levels button[aria-pressed=true] { background:#cfe3dc; color:var(--deep); border-color:var(--chalk); }
@@ -64,7 +72,17 @@ p { line-height:1.5; }
   <div class="row levels" id="extras">
     <button id="camBtn" aria-pressed="false">Show real camera</button>
     <button id="musicBtn" aria-pressed="true">Music on</button>
+    <button id="testBtn">Test sound</button>
   </div>
+  <h2>Full workout</h2>
+  <div class="row" id="workouts">
+    <button data-min="10" style="flex-basis:80px">10 min</button>
+    <button data-min="20" style="flex-basis:80px">20 min</button>
+    <button data-min="30" style="flex-basis:80px">30 min</button>
+  </div>
+  <div class="row levels"><button id="lowBtn" aria-pressed="false">Low impact (no jumping)</button></div>
+  <p class="small" id="history"></p>
+  <h2>Quick game</h2>
   <p class="label">Level</p>
   <div class="row levels" id="levels" role="group" aria-label="Level">
     <button data-level="1" aria-pressed="true">Level 1</button>
@@ -77,12 +95,13 @@ p { line-height:1.5; }
   </div>
   <p id="error" role="alert" hidden></p>
   <p class="small">Body moves: stand 2 to 3 metres back with your whole body in view. Finger moves: hold one hand about half a metre from the camera. Clear the space around you before jumping.</p>
+  <p class="small">Stop if you feel pain, dizziness or trouble breathing. If you have a health condition or an injury, ask a doctor before starting.</p>
   <p class="small">Your video stays on this device. Internet is needed to load the tracking tool.</p>
 </div></section>
 
 <main id="game" hidden>
   <div id="panel">
-    <div id="hud"><span id="score">0 points</span><span id="time">60s</span><button id="quit" class="quiet">Quit</button></div>
+    <div id="hud"><span id="score">0 points</span><span id="time">60s</span><span id="hudBtns"><button id="pauseBtn" class="quiet" hidden>Pause</button><button id="quit" class="quiet">Quit</button></span></div>
     <canvas id="demo" width="224" height="264" aria-hidden="true"></canvas>
     <div><div id="moveName" aria-live="polite"></div><div id="hint"></div></div>
     <div id="bar"><i></i></div>
@@ -94,6 +113,18 @@ p { line-height:1.5; }
   <h2 id="resultTitle"></h2>
   <div id="scoreBig"></div>
   <p id="resultText"></p>
+  <ul id="list" hidden></ul>
+  <div id="health" hidden>
+    <a class="btn" id="healthLink" href="#">Save to Apple Health</a>
+    <details><summary>First time? Set up once</summary><ol>
+      <li>Open the Shortcuts app and tap +</li>
+      <li>Add the action "Log Workout" and choose a type, such as High Intensity Interval Training</li>
+      <li>Set the duration to <b class="len"></b> minutes</li>
+      <li>Name the shortcut exactly: <b>Move It <span class="len"></span></b></li>
+      <li>Come back here and tap Save to Apple Health. Allow access when asked</li>
+      <li>If you get an error, fill in Calories in the shortcut too</li>
+    </ol></details>
+  </div>
   <div class="row"><button id="next">Next level</button><button id="again">Play again</button><button id="home" class="quiet">Menu</button></div>
 </div></section>
 
@@ -149,6 +180,8 @@ const TUNE = {
   stepSize: 0.55,    // smaller = easier side steps
   starFeet: 0.90     // smaller = easier star
 };
+// Workouts count fast repetitions, so they are a little more forgiving
+const WORKOUT_TUNE = { ...TUNE, jumpHeight: 0.14, legHeight: 0.65, squatDepth: 0.25, stepSize: 0.35, starFeet: 0.70 };
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 
@@ -160,32 +193,35 @@ function measureBody(p) {
 }
 
 // Returns the set of moves the player is doing right now
-function detectBody(p, base) {
+function detectBody(p, base, tune = TUNE) {
   const out = new Set(), T = base.torso;
   const hipY = mid(p[23], p[24]).y;
   const upL = p[15].y < p[0].y - 0.2 * T, upR = p[16].y < p[0].y - 0.2 * T;
   const rise = base.hipY - hipY;
   const feetUp = base.ankleL - p[27].y > 0.08 * T && base.ankleR - p[28].y > 0.08 * T;
   const kneeL = (p[25].y - p[23].y) / base.thigh, kneeR = (p[26].y - p[24].y) / base.thigh;
-  if (rise > TUNE.jumpHeight * T && feetUp) out.add('jump');
+  if (rise > tune.jumpHeight * T && feetUp) out.add('jump');
   if (upL && upR) out.add('handsUp');
   if (upL && p[16].y > p[12].y) out.add('leftHand');
   if (upR && p[15].y > p[11].y) out.add('rightHand');
-  if (kneeL < TUNE.legHeight && kneeR > 0.75) out.add('leftLeg');
-  if (kneeR < TUNE.legHeight && kneeL > 0.75) out.add('rightLeg');
-  const level = (w, s) => Math.abs(p[w].y - p[s].y) < 0.35 * T && Math.abs(p[w].x - p[s].x) > TUNE.armReach * T;
+  if (kneeL < tune.legHeight && kneeR > 0.75) out.add('leftLeg');
+  if (kneeR < tune.legHeight && kneeL > 0.75) out.add('rightLeg');
+  const level = (w, s) => Math.abs(p[w].y - p[s].y) < 0.35 * T && Math.abs(p[w].x - p[s].x) > tune.armReach * T;
   const outL = level(15, 11), outR = level(16, 12);
   if (outL && outR) out.add('armsOut');
   if (outL && !outR) out.add('punchLeft');
   if (outR && !outL) out.add('punchRight');
   const side = mid(p[23], p[24]).x - base.hipX;   // the camera sees the player's left as +x
-  if (side > TUNE.stepSize * T) out.add('stepLeft');
-  if (side < -TUNE.stepSize * T) out.add('stepRight');
+  if (side > tune.stepSize * T) out.add('stepLeft');
+  if (side < -tune.stepSize * T) out.add('stepRight');
   const wide = (w, s) => p[w].y < p[s].y - 0.2 * T && Math.abs(p[w].x - p[s].x) > 0.35 * T;
-  if (Math.abs(p[27].x - p[28].x) > TUNE.starFeet * T && wide(15, 11) && wide(16, 12)) out.add('star');
+  if (Math.abs(p[27].x - p[28].x) > tune.starFeet * T && wide(15, 11) && wide(16, 12)) out.add('star');
   const onHip = (w, e, h) => dist(p[w], p[h]) < 0.42 * T && Math.abs(p[e].x - p[h].x) - Math.abs(p[w].x - p[h].x) > 0.18 * T;
   if (onHip(15, 13, 23) && onHip(16, 14, 24)) out.add('handsOnHips');
-  if (-rise > TUNE.squatDepth * T && Math.abs(p[27].y - base.ankleL) < 0.25 * T && Math.abs(p[28].y - base.ankleR) < 0.25 * T) out.add('squat');
+  if (-rise > tune.squatDepth * T && Math.abs(p[27].y - base.ankleL) < 0.25 * T && Math.abs(p[28].y - base.ankleR) < 0.25 * T) out.add('squat');
+  if (Math.abs(p[27].x - p[28].x) > tune.starFeet * T && p[15].y < p[11].y && p[16].y < p[12].y) out.add('jack');
+  if (kneeL < 0.75 && dist(p[16], p[25]) < 0.55 * T) out.add('crossL');
+  if (kneeR < 0.75 && dist(p[15], p[26]) < 0.55 * T) out.add('crossR');
   return out;
 }
 
@@ -198,6 +234,22 @@ function detectHand(p) {
   if (fingers === 0 && p[4].y < p[5].y - 0.25 * palm && p[4].y < p[3].y) return new Set(['thumbsUp']);
   if (fingers === 0) return new Set(['fist']);
   return new Set([['', 'one', 'two', 'three', 'four', 'five'][fingers + (thumb ? 1 : 0)]]);
+}
+// Counts repetitions. cycle: pose, then release. alt: left, right, left... combo: a then b. hold: seconds held.
+function newCounter() { return { reps: 0, armed: true, off: 0, side: null, half: false, held: 0 }; }
+function countReps(c, ex, doing, dt) {
+  const before = c.reps;
+  if (ex.type === 'cycle') {
+    if (doing.has(ex.a)) { if (c.armed) { c.reps++; c.armed = false; } c.off = 0; }
+    else if ((c.off += dt) > 0.08) c.armed = true;
+  } else if (ex.type === 'alt') {
+    const side = doing.has(ex.a) ? 'a' : doing.has(ex.b) ? 'b' : null;
+    if (side && side !== c.side) { c.reps++; c.side = side; }
+  } else if (ex.type === 'combo') {
+    if (doing.has(ex.a)) c.half = true;
+    else if (c.half && doing.has(ex.b)) { c.reps++; c.half = false; }
+  } else if (ex.type === 'hold' && doing.has(ex.a)) { c.held += dt; c.reps = Math.floor(c.held); }
+  return c.reps - before;
 }
 /* DETECT-END */
 
@@ -232,6 +284,13 @@ function stopCamera() { video.srcObject?.getTracks().forEach(t => t.stop()); vid
 
 /* ========== SOUND ========== */
 let audio;
+// Must be called from a tap. 'playback' lets iPhones play sound even in silent mode.
+function wakeAudio() {
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch {}
+  try { audio ??= new (window.AudioContext || window.webkitAudioContext)(); } catch { return; }
+  if (audio.state !== 'running') audio.resume().catch(() => {});
+}
+for (const ev of ['touchend', 'click']) document.addEventListener(ev, () => { if (audio) wakeAudio(); });
 function beep(notes) {
   if (!audio) return;
   notes.forEach((f, i) => {
@@ -252,10 +311,10 @@ const BPM = { 1: 104, 2: 116, 3: 128 };
 const ROOTS = [130.81, 98, 110, 87.31];                 // one bass note per bar
 const TUNE_NOTES = [0, -1, 2, -1, 4, -1, 2, 1, -1, 3, -1, 2, 4, -1, 1, -1];
 const SCALE = [523.25, 587.33, 659.25, 783.99, 880];
-let musicOn = true, musicTimer, musicBus, noise;
+let musicOn = true, tempo = 116, musicTimer, musicBus, noise;
 function startMusic() {
-  stopMusic(); if (!audio || !musicOn) return; audio.resume();
-  const bus = musicBus = audio.createGain(); bus.gain.value = 0.32; bus.connect(audio.destination);
+  stopMusic(); if (!audio || !musicOn) return; wakeAudio();
+  const bus = musicBus = audio.createGain(); bus.gain.value = 0.6; bus.connect(audio.destination);
   if (!noise) { noise = audio.createBuffer(1, audio.sampleRate / 5, audio.sampleRate); const d = noise.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }
   const tone = (type, f, t, len, vol, to) => {
     const o = audio.createOscillator(), g = audio.createGain(); o.type = type; o.frequency.setValueAtTime(f, t);
@@ -266,8 +325,10 @@ function startMusic() {
     const n = audio.createBufferSource(), f = audio.createBiquadFilter(), g = audio.createGain(); n.buffer = noise; f.type = 'highpass'; f.frequency.value = cut;
     g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + len); n.connect(f).connect(g).connect(bus); n.start(t); n.stop(t + len);
   };
-  const gap = 60 / BPM[level] / 4; let n = 0, at = audio.currentTime + 0.1;
+  tempo = wo ? 116 : BPM[level]; let n = 0, at = audio.currentTime + 0.1;
   musicTimer = setInterval(() => {
+    const gap = 60 / tempo / 4;
+    if (audio.state !== 'running') { audio.resume().catch(() => {}); return; }   // phone paused the sound: restart it
     if (at < audio.currentTime) at = audio.currentTime + 0.05;
     for (; at < audio.currentTime + 0.25; at += gap, n++) {
       const b = n % 16, bar = Math.floor(n / 16) % 4;
@@ -280,7 +341,7 @@ function startMusic() {
   }, 60);
 }
 function stopMusic() { clearInterval(musicTimer); musicBus?.disconnect(); musicBus = null; }
-document.addEventListener('visibilitychange', () => { if (document.hidden) stopMusic(); else if (state === 'play') startMusic(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopMusic(); else if (state === 'play' || state === 'work') { startMusic(); keepAwake(); } });
 
 /* ========== GAME ========== */
 const $ = id => document.getElementById(id);
@@ -301,13 +362,14 @@ function fail(e) {
   console.error(e); quit(); $('error').textContent = text; $('error').hidden = false;
 }
 
-async function start(m) {
-  mode = m; const id = ++run;
+async function start(m, minutes = 0) {
+  mode = m; wo = minutes ? { minutes } : null; const id = ++run;
   $('error').hidden = true;
-  try { audio ??= new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch {}
+  wakeAudio(); stopMusic();
   show('game'); state = 'loading'; points = smooth = null; lastVideoTime = -1;
   $('moveName').textContent = 'Get ready'; hint('Allow the camera if your browser asks');
-  $('big').textContent = 'Loading…'; $('score').textContent = '0 points'; $('time').textContent = ROUND_SECONDS + 's';
+  $('big').textContent = 'Loading…'; $('score').textContent = '0 points'; $('time').textContent = wo ? minutes + ':00' : ROUND_SECONDS + 's';
+  $('big').className = ''; $('pauseBtn').hidden = !wo; $('pauseBtn').textContent = 'Pause';
   try {
     if (!video.srcObject) await startCamera();
     if (id !== run) return stopCamera();
@@ -317,7 +379,7 @@ async function start(m) {
   score = tried = still = lostFor = 0; left = ROUND_SECONDS; base = lastPose = move = null;
   state = 'ready'; last = performance.now(); requestAnimationFrame(t => loop(t, id));
 }
-function quit() { run++; stopMusic(); state = 'menu'; stopCamera(); window.speechSynthesis?.cancel(); show('menu'); }
+function quit() { run++; letSleep(); showHistory(); stopMusic(); state = 'menu'; stopCamera(); window.speechSynthesis?.cancel(); show('menu'); }
 
 function nextMove() {
   const options = LEVELS[mode][level].filter(m => m !== move);
@@ -335,7 +397,7 @@ function finish() {
   $('resultTitle').textContent = `Level ${level} finished`;
   $('scoreBig').textContent = score;
   $('resultText').textContent = `You got ${score} of ${tried} moves right. ` + (score > best ? 'New best score!' : `Best score: ${best}.`);
-  $('next').hidden = level === 3; beep([523, 659, 784, 1047]);
+  $('list').hidden = $('health').hidden = true; $('next').hidden = level === 3; beep([523, 659, 784, 1047]);
 }
 
 // x is scaled by the video shape so distances are the same in both directions
@@ -360,7 +422,7 @@ function loop(now, id) {
   if (id !== run) return;
   const dt = Math.min((now - last) / 1000, 0.2); last = now;
   try { if (track(now)) drawView(); } catch (e) { return fail(e); }
-  if (state === 'ready') ready(dt); else if (state === 'play') play(dt);
+  if (state === 'ready') ready(dt); else if (state === 'play') play(dt); else if (state === 'work') workoutTick(dt);
   drawDemo(now);
   if (id === run) requestAnimationFrame(t => loop(t, id));
 }
@@ -379,7 +441,12 @@ function ready(dt) {
   }
   still += dt; hint(mode === 'body' ? 'Stand still with your arms down' : 'Keep your hand there');
   $('big').textContent = Math.max(1, Math.ceil(3 - still));
-  if (still >= 3) { if (mode === 'body') base = measureBody(points); state = 'play'; pause = 0; startMusic(); nextMove(); }
+  if (still >= 3) { if (mode === 'body') base = measureBody(points); startMusic(); pause = 0;
+    if (wo) {
+      Object.assign(wo, { plan: buildPlan(wo.minutes, low), total: wo.minutes * 60, done: 0, goals: 0, reps: {} });
+      state = 'work'; keepAwake(); beginStep(0);
+    } else { state = 'play'; nextMove(); }
+  }
 }
 
 function play(dt) {
@@ -413,6 +480,124 @@ function play(dt) {
     } else wrongHeld = 0;
   }
   if (moveLeft <= 0) { tried++; pause = 1.1; hint('Time is up. Try the next one', 'bad'); beep([220]); }
+}
+
+/* ========== WORKOUT ========== */
+// target = repetitions in 30 seconds
+const EX = {
+  march:     { name: 'March', hint: 'Lift one knee, then the other', type: 'alt', a: 'leftLeg', b: 'rightLeg', target: 28, demo: ['leftLeg', 'rightLeg'] },
+  armRaise:  { name: 'Arm raises', hint: 'Lift both arms out to the sides, then lower', type: 'cycle', a: 'armsOut', target: 12, demo: ['armsOut'] },
+  reach:     { name: 'Overhead reach', hint: 'Reach both hands up high, then lower', type: 'cycle', a: 'handsUp', target: 12, demo: ['handsUp'] },
+  sideSteps: { name: 'Side steps', hint: 'Step left, then right', type: 'alt', a: 'stepLeft', b: 'stepRight', target: 16, demo: ['stepLeft', 'stepRight'] },
+  jacks:     { name: 'Jumping jacks', hint: 'Jump feet wide, hands up, then back', type: 'cycle', a: 'jack', target: 20, demo: ['star'] },
+  stepJacks: { name: 'Step jacks', hint: 'Step feet wide, hands up, then back', type: 'cycle', a: 'jack', target: 12, demo: ['star'] },
+  squats:    { name: 'Squats', hint: 'Sit back and down, then stand tall', type: 'cycle', a: 'squat', target: 12, demo: ['squat'] },
+  punches:   { name: 'Side punches', hint: 'Punch left, then right', type: 'alt', a: 'punchLeft', b: 'punchRight', target: 24, demo: ['punchLeft', 'punchRight'] },
+  knees:     { name: 'High knees', hint: 'Run on the spot, knees high', type: 'alt', a: 'leftLeg', b: 'rightLeg', target: 36, demo: ['leftLeg', 'rightLeg'] },
+  cross:     { name: 'Standing crunch', hint: 'Touch your knee with the opposite hand, then switch', type: 'alt', a: 'crossL', b: 'crossR', target: 18, demo: ['crossL', 'crossR'] },
+  squatReach:{ name: 'Squat and reach', hint: 'Squat down, then stand and reach up', type: 'combo', a: 'squat', b: 'handsUp', target: 10, demo: ['squat', 'handsUp'] },
+  jumps:     { name: 'Jumps', hint: 'Jump up, land softly', type: 'cycle', a: 'jump', target: 15, demo: ['jump'] },
+  tallHold:  { name: 'Tall stretch', hint: 'Hold both hands up high and breathe', type: 'hold', a: 'handsUp', target: 20, demo: ['handsUp'] },
+  wideHold:  { name: 'Wide stretch', hint: 'Hold your arms out wide and breathe', type: 'hold', a: 'armsOut', target: 20, demo: ['armsOut'] }
+};
+const WARM = ['march', 'armRaise', 'sideSteps', 'reach'];
+const CIRCUIT = ['jacks', 'squats', 'punches', 'knees', 'squatReach', 'sideSteps', 'cross', 'jumps'];
+const LOW_CIRCUIT = ['stepJacks', 'squats', 'punches', 'march', 'squatReach', 'sideSteps', 'cross', 'armRaise'];
+const WORK = 30, REST = 15, LONG_REST = 45;
+const PLAN = { 10: { warm: 90, cool: 60 }, 20: { warm: 120, cool: 90 }, 30: { warm: 180, cool: 120 } };
+
+function buildPlan(minutes, low) {
+  const { warm, cool } = PLAN[minutes], plan = [], list = low ? LOW_CIRCUIT : CIRCUIT;
+  for (let i = 0; i < warm / 30; i++) plan.push({ part: 'Warm-up', ex: WARM[i % WARM.length], secs: 30 });
+  plan.push({ part: 'Rest', secs: REST });
+  let spare = minutes * 60 - warm - cool - REST, n = 0;
+  while (true) {
+    const rest = (n + 1) % list.length === 0 ? LONG_REST : REST;
+    if (spare < WORK + rest) break;
+    plan.push({ part: 'Workout', ex: list[n % list.length], secs: WORK }, { part: 'Rest', secs: rest });
+    spare -= WORK + rest; n++;
+  }
+  plan.push({ part: 'Cool-down', ex: 'tallHold', secs: (cool + spare) / 2 }, { part: 'Cool-down', ex: 'wideHold', secs: (cool + spare) / 2 });
+  return plan;
+}
+const clock = t => { t = Math.max(0, Math.ceil(t)); return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); };
+let wo = null, low = false, wake = null;
+async function keepAwake() { try { wake = await navigator.wakeLock?.request('screen'); } catch {} }
+function letSleep() { wake?.release().catch(() => {}); wake = null; }
+
+function beginStep(i) {
+  wo.i = i; const step = wo.plan[i]; if (!step) return endWorkout();
+  wo.left = step.secs; wo.count = newCounter(); wo.beeped = 0; wo.bonus = false;
+  const ex = EX[step.ex]; wo.target = ex ? Math.round(ex.target * step.secs / 30) : 0;
+  if (points) base.hipX = mid(points[23], points[24]).x;
+  $('big').className = ex ? 'top' : ''; $('big').textContent = '';
+  tempo = !ex || step.part === 'Cool-down' ? 88 : step.part === 'Warm-up' ? 108 : 126;
+  if (ex) { $('moveName').textContent = ex.name; say(ex.name + '. ' + ex.hint); }
+  else {
+    const next = EX[wo.plan[i + 1].ex]; $('moveName').textContent = 'Rest';
+    say(step.secs > 30 ? `Great work. Long rest, drink some water. Next: ${next.name}` : `Rest. Next: ${next.name}`);
+  }
+}
+function workoutTick(dt) {
+  const step = wo.plan[wo.i], ex = EX[step.ex];
+  if (ex && !visible(false)) {
+    lostFor += dt;
+    if (lostFor > 1) { $('big').className = ''; $('big').textContent = 'Step back into view'; return; }   // clock pauses
+  } else { if (lostFor > 1) $('big').className = ex ? 'top' : ''; lostFor = 0; }
+  wo.left -= dt; wo.done += dt;
+  $('time').textContent = clock(wo.total - wo.done);
+  $('bar').firstElementChild.style.transform = `scaleX(${Math.max(0, wo.left / step.secs)})`;
+  const secs = Math.ceil(wo.left);
+  if (secs <= 3 && secs > 0 && wo.beeped !== secs) { wo.beeped = secs; beep([440]); }
+  if (ex) {
+    if (points && lostFor === 0) {
+      const doing = detectBody(points, base, WORKOUT_TUNE), added = countReps(wo.count, ex, doing, dt);
+      if (ex.a === 'stepLeft') base.hipX += (mid(points[23], points[24]).x - base.hipX) * Math.min(1, dt * 0.35);
+      if (!doing.size) followPlayer(0.02);
+      if (added > 0) {
+        wo.reps[step.ex] = (wo.reps[step.ex] || 0) + added; score += added * (ex.type === 'hold' ? 2 : 10);
+        if (ex.type !== 'hold') { beep([880]); if (wo.count.reps % 10 === 0) say(String(wo.count.reps)); }
+        if (!wo.bonus && wo.count.reps >= wo.target) { wo.bonus = true; wo.goals++; score += 50; beep([659, 784, 988]); }
+        $('score').textContent = score + ' points';
+      }
+    }
+    $('big').textContent = wo.count.reps + (ex.type === 'hold' ? 's' : '');
+    hint(`${step.part}: ${secs}s left. ` + (wo.bonus ? 'Goal reached, keep going!' : `Goal: ${wo.target}${ex.type === 'hold' ? ' seconds' : ''}. ${ex.hint}`), wo.bonus ? 'good' : '');
+  } else {
+    if (visible(true)) followPlayer(0.05, true);
+    const next = EX[wo.plan[wo.i + 1].ex];
+    $('big').textContent = secs; hint(`Next: ${next.name}. ${next.hint}`);
+  }
+  if (wo.left <= 0) beginStep(wo.i + 1);
+}
+// Keeps the standing position up to date if the player moves closer or further away
+function followPlayer(speed, resting) {
+  const b = measureBody(points), sameShape = Math.abs(b.thigh / b.torso - base.thigh / base.torso) < 0.2 * base.thigh / base.torso;
+  if (resting ? sameShape && points[25].y > points[23].y + 0.75 * b.thigh : Math.abs(b.hipY - base.hipY) < 0.1 * base.torso)
+    for (const k in base) if (k !== 'hipX') base[k] += (b[k] - base[k]) * speed;
+}
+function readHistory() { try { return JSON.parse(localStorage.getItem('moveit-workouts')) || []; } catch { return []; } }
+function showHistory() {
+  const week = readHistory().filter(w => Date.now() - w.at < 7 * 864e5);
+  $('history').textContent = week.length ? `Last 7 days: ${week.length} workout${week.length > 1 ? 's' : ''}, ${week.reduce((a, w) => a + w.min, 0)} minutes.` : 'Warm-up, timed exercises with rests, and a cool-down. The camera counts your reps.';
+}
+function endWorkout() {
+  state = 'result'; run++; stopMusic(); stopCamera(); letSleep(); window.speechSynthesis?.cancel(); show('result');
+  const min = Math.max(1, Math.round(wo.done / 60)), all = readHistory(), full = wo.done > wo.total - 2;
+  const best = Math.max(0, ...all.filter(w => w.plan === wo.minutes).map(w => w.score));
+  all.push({ at: Date.now(), min, plan: wo.minutes, score }); try { localStorage.setItem('moveit-workouts', JSON.stringify(all.slice(-200))); } catch {}
+  $('resultTitle').textContent = full ? `${wo.minutes}-minute workout finished!` : `Workout ended after ${clock(wo.done)}`;
+  $('scoreBig').textContent = score;
+  $('resultText').textContent = `You reached ${wo.goals} of ${wo.plan.filter(p => p.ex).length} goals. ` + (score > best ? `New best score for ${wo.minutes} minutes!` : `Best score for ${wo.minutes} minutes: ${best}.`);
+  $('list').replaceChildren(...Object.entries(wo.reps).map(([k, n]) => {
+    const li = document.createElement('li'), a = document.createElement('span'), b = document.createElement('b');
+    a.textContent = EX[k].name; b.textContent = EX[k].type === 'hold' ? n + ' s' : n; li.append(a, b); return li; }));
+  $('list').hidden = false; $('next').hidden = true;
+  $('health').hidden = !full || !(/iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1));
+  $('healthLink').href = 'shortcuts://run-shortcut?name=' + encodeURIComponent('Move It ' + wo.minutes);
+  document.querySelectorAll('.len').forEach(e => e.textContent = wo.minutes);
+  if (full) { beep([523, 659, 784, 1047]); say('Workout finished. Well done!'); }
+  showHistory();
 }
 
 /* ========== DRAWING ========== */
@@ -532,6 +717,7 @@ const POSES = {
   stepLeft: { x:-44 }, stepRight: { x:44 },
   star: { eL:[66,58], hL:[36,28], eR:[158,58], hR:[188,28], kL:[80,192], fL:[56,240], kR:[144,192], fR:[168,240] },
   handsOnHips: { eL:[56,116], hL:[92,140], eR:[168,116], hR:[132,140] },
+  crossL: { kL:[84,150], fL:[80,198], eR:[140,116], hR:[92,142] }, crossR: { kR:[140,150], fR:[144,198], eL:[84,116], hL:[132,142] },
   squat: { y:34, kL:[70,166], fL:[90,210], kR:[154,166], fR:[134,210], eL:[74,104], hL:[64,86], eR:[150,104], hR:[160,86] }
 };
 const HANDS = { fist:[0,0,0,0,0], one:[0,1,0,0,0], two:[0,1,1,0,0], three:[0,1,1,1,0], four:[0,1,1,1,1], five:[1,1,1,1,1], thumbsUp:[1,0,0,0,0] };
@@ -545,8 +731,10 @@ function drawDemo(now) {
     return;
   }
   const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const k = !POSES[move] ? 0 : calm ? 1 : Math.min(1, Math.max(0, 0.5 + 0.9 * Math.sin(now / 320)));
-  const to = { ...STAND, ...POSES[move] }, y = to.y * k; c.save(); c.translate((to.x || 0) * k, 0);
+  const step = wo?.plan?.[wo.i], demo = step && (EX[step.ex] || EX[wo.plan[wo.i + 1]?.ex])?.demo;
+  const pose = demo ? demo[Math.floor((now / 320 - 1.5 * Math.PI) / (2 * Math.PI)) % demo.length] : wo ? null : move;
+  const k = !POSES[pose] ? 0 : calm ? 1 : Math.min(1, Math.max(0, 0.5 + 0.9 * Math.sin(now / 320)));
+  const to = { ...STAND, ...POSES[pose] }, y = to.y * k; c.save(); c.translate((to.x || 0) * k, 0);
   const J = n => [STAND[n][0] + (to[n][0] - STAND[n][0]) * k, STAND[n][1] + (to[n][1] - STAND[n][1]) * k + y];
   const line = (...pts) => { c.beginPath(); pts.forEach((p, i) => i ? c.lineTo(...p) : c.moveTo(...p)); c.stroke(); };
   c.lineWidth = 14;
@@ -566,12 +754,26 @@ $('looks').onclick = e => {
   for (const x of $('looks').children) x.setAttribute('aria-pressed', x === b);
 };
 $('camBtn').onclick = () => { showCamera = !showCamera; $('camBtn').setAttribute('aria-pressed', showCamera); };
-$('musicBtn').onclick = () => { musicOn = !musicOn; $('musicBtn').setAttribute('aria-pressed', musicOn); $('musicBtn').textContent = musicOn ? 'Music on' : 'Music off'; };
+$('musicBtn').onclick = () => { musicOn = !musicOn; $('musicBtn').setAttribute('aria-pressed', musicOn); $('musicBtn').textContent = musicOn ? 'Music on' : 'Music off'; if (!musicOn) stopMusic(); };
+let testTimer;
+$('testBtn').onclick = () => {
+  if (!musicOn) $('musicBtn').click();
+  wakeAudio(); startMusic(); $('testBtn').textContent = 'Playing…'; clearTimeout(testTimer);
+  testTimer = setTimeout(() => { if (state === 'menu') stopMusic(); $('testBtn').textContent = 'Test sound'; }, 5000);
+};
 $('playBody').onclick = () => start('body');
 $('playHand').onclick = () => start('hand');
-$('again').onclick = () => start(mode);
+$('again').onclick = () => start(mode, wo?.minutes);
+$('workouts').onclick = e => { const b = e.target.closest('button'); if (b) start('body', +b.dataset.min); };
+$('lowBtn').onclick = () => { low = !low; $('lowBtn').setAttribute('aria-pressed', low); };
+$('pauseBtn').onclick = () => {
+  if (state === 'work') { state = 'paused'; stopMusic(); $('pauseBtn').textContent = 'Resume'; $('big').className = ''; $('big').textContent = 'Paused'; }
+  else if (state === 'paused') { state = 'work'; startMusic(); $('pauseBtn').textContent = 'Pause'; $('big').className = wo.plan[wo.i].ex ? 'top' : ''; }
+};
+showHistory();
 $('next').onclick = () => { setLevel(level + 1); start(mode); };
-$('quit').onclick = $('home').onclick = quit;
+$('home').onclick = quit;
+$('quit').onclick = () => wo?.done > 60 ? endWorkout() : quit();   // leaving a workout early still shows the score
 </script>
 </body>
 </html>
