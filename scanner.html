@@ -51,18 +51,22 @@ select{width:auto}input[type=checkbox]{width:24px;height:24px;accent-color:var(-
 #live{position:relative;background:#000;border-radius:10px;overflow:hidden;margin-bottom:10px}#live video{display:block;width:100%;max-height:60vh;object-fit:contain}#live canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none}
 #ask{position:absolute;left:0;right:0;top:0;padding:10px 14px;background:#000a;color:#fff;font-weight:600}
 #shots{display:grid;grid-template-columns:repeat(auto-fill,minmax(68px,1fr));gap:6px;margin:12px 0}#shots canvas{width:100%;height:auto;border-radius:6px;cursor:default;touch-action:auto}#shots figure{margin:0}#shots figcaption{font-size:13px;text-align:center}
+summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-weight:600;text-decoration:underline}
 [hidden]{display:none!important}
 </style>
 <section id="scan"><h2>Scan an object</h2><div class="two">
 <div><ol><li>Stand your phone up so it can’t move, level with the middle of the object, with the object filling about half the picture.</li>
-<li>Put a plate in front of it that you can turn, with 12 small marks round the rim like a clock. Use a plain background in a different colour from the object.</li>
-<li>Photograph the empty plate first.</li><li>Put the object in the middle. Photograph it, turn the plate clockwise by one mark, and repeat until you have 12 photos. Keep your hands out of the picture.</li></ol>
+<li>Put a plate in front of it that you can turn, with even marks round the rim, one for each picture. A motor turntable needs no marks. Use a plain background in a different colour from the object.</li>
+<li>Tap “Start automatic scan” and leave the plate empty until the first beep.</li><li>Put the object in the middle. By hand, turn the plate clockwise one mark and move your hands away. It takes a picture each time and beeps. With a motor, just let it turn.</li><li>After the last picture, the 3D scan builds itself.</li></ol>
 <p class="note">This builds the shape from outlines, so it can’t see dents or the inside of a cup. For those, use a scanning app such as KIRI Engine and tap “Open a file”.</p></div>
 <div><div class="f"><label for="tall">Real height of the object, mm</label><input id="tall" type="number" inputmode="decimal" min="10" max="1000" step="any" value="100"></div>
+<div class="f"><label for="turns">How the plate turns</label><select id="turns"><option value="hand">By hand</option><option value="motor">Motor turntable</option></select></div>
+<div class="f"><label for="count">Pictures in one full turn</label><select id="count"><option>12</option><option selected>24</option><option>36</option><option value="72">72 (most)</option></select></div>
+<div id="secrow" hidden><div class="f"><label for="secs">Seconds for one full turn</label><input id="secs" type="number" inputmode="decimal" min="3" max="180" step="any" placeholder="Auto"></div><p class="note" style="margin:-8px 0 16px">Leave empty to find it automatically. Enter it for round or plain objects, or ones that look the same front and back.</p></div>
 <div id="live" hidden><video id="vid" playsinline muted></video><canvas id="over"></canvas><p id="ask" role="status"></p></div>
-<div id="camrow" class="row" hidden style="margin-bottom:10px"><button id="snap" class="main">Take photo</button><button id="auto" aria-pressed="false">Hands-free</button><button id="undo">Undo</button><button id="stop">Close camera</button></div>
-<div class="row"><label class="file main">Take a photo<input id="onephoto" type="file" accept="image/*" capture="environment"></label><label class="file">Choose photos<input id="photos" type="file" accept="image/*" multiple></label><button id="opencam">Use live camera</button></div>
-<p class="note">The live camera is easiest, because it can take the photos hands-free. You can also take them one at a time, or use your Camera app’s timer and choose all 13 together.</p>
+<div id="camrow" class="row" hidden style="margin-bottom:10px"><button id="snap">Take photo</button><button id="auto">Start automatic</button><button id="undo">Undo</button><button id="stop">Close camera</button></div>
+<div id="startrow" class="row"><button id="goauto" class="main">Start automatic scan</button><label class="file">Scan from a video<input id="video" type="file" accept="video/*"></label></div><details style="margin-top:12px"><summary>Take or choose photos yourself</summary><div class="row" style="margin-top:8px"><label class="file">Take a photo<input id="onephoto" type="file" accept="image/*" capture="environment"></label><label class="file">Choose photos<input id="photos" type="file" accept="image/*" multiple></label><button id="opencam">Use live camera</button></div><p class="note">Take the empty plate first, then the object at each mark.</p></details>
+<p class="note">You can also scan from a video: 4 seconds of empty plate, then the object for one full turn. Pictures are picked from it for you.</p>
 <div id="shotbox" hidden><div id="shots"></div><p id="shotmsg" role="status"></p>
 <div class="f" style="margin-top:12px"><label for="sens">Outline sensitivity</label><output id="sensv"></output><input id="sens" type="range" min="1" max="100" step="1" value="50"></div>
 <div class="f"><label for="ccw">I turned the plate anticlockwise</label><input id="ccw" type="checkbox"></div>
@@ -322,7 +326,7 @@ $('save').onclick=async()=>{if(!ready||!downloads)return;const s=$('saved');s.te
 const browserSave={save:async({filename,data})=>{const a=document.createElement('a');a.href=URL.createObjectURL(data);a.download=filename;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000)}};
 (window.claude?.use?window.claude.use('downloads'):Promise.resolve(browserSave)).then(d=>{downloads=d;$('save').disabled=!d||!ready;if(!d)$('saved').textContent='Saving isn’t available in this view.'});
 /* ---------- scanner: outlines from a turning plate, carved into a solid ---------- */
-let empty=null,shots=[],stream=null,live=0,autoT=0,lens=.72; // lens = focal length / long side of the picture
+let empty=null,shots=[],stream=null,live=0,lens=.72; // lens = focal length / long side of the picture
 const shrink=(src,w,h,max)=>{const k=Math.min(1,max/Math.max(w,h)),c=document.createElement('canvas');c.width=Math.round(w*k);c.height=Math.round(h*k);const x=c.getContext('2d',{willReadFrequently:true});x.drawImage(src,0,0,c.width,c.height);return x.getImageData(0,0,c.width,c.height)};
 function blur(im){const{width:w,height:h,data:d}=im,o=new Float32Array(w*h*3);for(let y=0;y<h;y++)for(let x=0;x<w;x++)for(let k=0;k<3;k++){let s=0,n=0;for(let j=Math.max(0,y-1);j<=Math.min(h-1,y+1);j++)for(let i=Math.max(0,x-1);i<=Math.min(w-1,x+1);i++){s+=d[(j*w+i)*4+k];n++}o[(y*w+x)*3+k]=s/n}return o}
 function outline(im,bg,sens){ // 1 where the object is
@@ -343,31 +347,44 @@ function edt(M,w,h,v){ // distance in pixels to the nearest pixel equal to v
   for(let x=0;x<w;x++)line(x,w,h);for(let y=0;y<h;y++)line(y*w,1,w);for(let i=0;i<w*h;i++)D[i]=Math.sqrt(D[i]);return D
 }
 async function carve(tall,ccw,tick){
-  const n=shots.length,V=shots.map(s=>outline(s,empty,+$('sens').value)),w=V[0].w,h=V[0].h,F=lens*Math.max(w,h);
+  const n=shots.length,V=shots.map(cut),w=V[0].w,h=V[0].h,F=lens*Math.max(w,h);
   for(const[i,v]of V.entries()){if(v.area<w*h*.003)fail(`Photo ${i+1} shows no clear object. Raise the outline sensitivity or use a plainer background.`);if(v.x0<2||v.x1>w-2||v.y0<2||v.y1>h-2)fail(`In photo ${i+1} the object, a hand or a shadow touches the edge. Retake it, or lower the outline sensitivity.`)}
-  const med=a=>a.slice().sort((x,y)=>x-y)[a.length>>1],u0=V.reduce((s,v)=>s+(v.x0+v.x1)/2,0)/n,vb=med(V.map(v=>v.y1)),vt=med(V.map(v=>v.y0)),d=F*tall/(vb-vt),Zc=(vb-h/2)*d/F;
+  const med=a=>a.slice().sort((x,y)=>x-y)[a.length>>1],u0=V.reduce((s,v)=>s+(v.x0+v.x1)/2,0)/n,vb=med(V.map(v=>v.y1)),vt=med(V.map(v=>v.y0));
+  // the near rim sets the visible height, so allow for how wide the top and bottom are
+  const wide=(v,y0,y1)=>{let r=0;for(let y=Math.max(0,y0|0);y<y1;y++)for(let x=0;x<w;x++)if(v.M[y*w+x])r=Math.max(r,Math.abs(x+.5-u0));return r},band=(vb-vt)*.04,rt=med(V.map(v=>wide(v,v.y0,v.y0+band))),rb=med(V.map(v=>wide(v,v.y1-band,v.y1))),up=Math.max(0,h/2-vt),dn=Math.max(0,vb-h/2);
+  let d=F*tall/(vb-vt);for(let i=0;i<8;i++)d=(tall*F+(up*rt+dn*rb)*d/F)/(vb-vt);const Zc=(vb-h/2)*(d-(vb>h/2?rb*d/F:0))/F;
   const R=Math.max(...V.map(v=>Math.max(u0-v.x0,v.x1-u0)))*d/F*1.12,S=[];
   for(const v of V){const a=edt(v.M,w,h,1),b=edt(v.M,w,h,0);for(let i=0;i<a.length;i++)a[i]=a[i]>0?a[i]-.5:.5-b[i];S.push(a)}
-  const cs=Math.max(2*R,tall*1.1)/116,nx=Math.ceil(2*R/cs)+3,nz=Math.ceil(tall*1.1/cs)+3,x0=-(nx-1)/2*cs,z0=-tall*.05-cs,G=new Float32Array(nx*nx*nz).fill(-1e6);
-  const see=(i,X,Y,Z)=>{const t=(ccw?-1:1)*i/n*2*Math.PI,c=Math.cos(t),s=Math.sin(t),q=d-X*s+Y*c;return[u0+F*(X*c+Y*s)/q-.5,h/2-F*(Z-Zc)/q-.5,q]};
+  const cs=Math.max(2*R,tall*1.1)/116,nx=Math.ceil(2*R/cs)+3,nz=Math.ceil(tall*1.1/cs)+3,x0=-(nx-1)/2*cs,z0=-tall*.05-cs,G=new Float32Array(nx*nx*nz);
+  for(let z=0;z<nz;z++){const Z=z0+z*cs;G.fill(Math.max(-Z,Z-tall),z*nx*nx,(z+1)*nx*nx)} // the real height is known, so never exceed it
+  
+  const see=(i,X,Y,Z)=>{const t=(ccw?-1:1)*(shots[i].a??i/n)*2*Math.PI,c=Math.cos(t),s=Math.sin(t),q=d-X*s+Y*c;return[u0+F*(X*c+Y*s)/q-.5,h/2-F*(Z-Zc)/q-.5,q]};
   const at=(a,u,v)=>{if(u<0||v<0||u>=w-1||v>=h-1)return 50;const i=u|0,j=v|0,f=u-i,g=v-j,o=j*w+i;return(a[o]*(1-f)+a[o+1]*f)*(1-g)+(a[o+w]*(1-f)+a[o+w+1]*f)*g};
-  for(let i=0;i<n;i++){tick(i/n);await new Promise(r=>setTimeout(r));const t=(ccw?-1:1)*i/n*2*Math.PI,c=Math.cos(t),s=Math.sin(t),a=S[i];
+  for(let i=0;i<n;i++){tick(i/n);await new Promise(r=>setTimeout(r));const t=(ccw?-1:1)*(shots[i].a??i/n)*2*Math.PI,c=Math.cos(t),s=Math.sin(t),a=S[i];
     for(let y=0;y<nx;y++)for(let x=0;x<nx;x++){const X=x0+x*cs,Y=x0+y*cs,q=d-X*s+Y*c,u=u0+F*(X*c+Y*s)/q-.5,m=q/F;for(let z=0;z<nz;z++){const k=(z*nx+y)*nx+x;if(G[k]>cs*4)continue;const e=at(a,u,h/2-(z0+z*cs-Zc)/m-.5)*m;if(e>G[k])G[k]=e}}}
   // how much of each outline the solid still covers: low means the turns were uneven
-  let hit=0,sum=0;for(let i=0;i<n;i++){const C=new Uint8Array(w*h),rad=Math.ceil(cs*F/d/2+.5);for(let z=0;z<nz;z++)for(let y=0;y<nx;y++)for(let x=0;x<nx;x++)if(G[(z*nx+y)*nx+x]<=0){const[u,v]=see(i,x0+x*cs,x0+y*cs,z0+z*cs),a=Math.round(u),b=Math.round(v);for(let j=-rad;j<=rad;j++)for(let k=-rad;k<=rad;k++){const p=(b+j)*w+a+k;if(p>=0&&p<C.length)C[p]=1}}const M=V[i].M;for(let p=0;p<M.length;p++)if(M[p]){sum++;hit+=C[p]}}
+  let hit=0,sum=0;for(let i=0;i<n;i+=Math.ceil(n/24)){const C=new Uint8Array(w*h),rad=Math.ceil(cs*F/d/2+.5);for(let z=0;z<nz;z++)for(let y=0;y<nx;y++)for(let x=0;x<nx;x++)if(G[(z*nx+y)*nx+x]<=0){const[u,v]=see(i,x0+x*cs,x0+y*cs,z0+z*cs),a=Math.round(u),b=Math.round(v);for(let j=-rad;j<=rad;j++)for(let k=-rad;k<=rad;k++){const p=(b+j)*w+a+k;if(p>=0&&p<C.length)C[p]=1}}const M=V[i].M;for(let p=0;p<M.length;p++)if(M[p]){sum++;hit+=C[p]}}
   // surface: one point in each cell the surface crosses, one quad per crossed edge
   const id=new Int32Array(nx*nx*nz).fill(-1),pos=[],tri=[],g=(x,y,z)=>x<=0||y<=0||z<=0||x>=nx-1||y>=nx-1||z>=nz-1?cs:G[(z*nx+y)*nx+x]||1e-6;
   for(let z=0;z<nz-1;z++)for(let y=0;y<nx-1;y++)for(let x=0;x<nx-1;x++){const e=[];for(let k=0;k<8;k++)e.push(g(x+(k&1),y+(k>>1&1),z+(k>>2)));let c=0,s=[0,0,0];for(let k=0;k<8;k++)for(const b of[1,2,4])if(!(k&b)&&(e[k]<0)!==(e[k|b]<0)){const f=e[k]/(e[k]-e[k|b]);s[0]+=(k&1)+(b===1?f:0);s[1]+=(k>>1&1)+(b===2?f:0);s[2]+=(k>>2)+(b===4?f:0);c++}if(c){id[(z*nx+y)*nx+x]=pos.length/3;pos.push(x0+(x+s[0]/c)*cs,x0+(y+s[1]/c)*cs,z0+(z+s[2]/c)*cs)}}
   const st=[1,nx,nx*nx];for(let z=1;z<nz-1;z++)for(let y=1;y<nx-1;y++)for(let x=1;x<nx-1;x++){const o=(z*nx+y)*nx+x,a=g(x,y,z)<0;for(let k=0;k<3;k++){const b=g(x+(k===0),y+(k===1),z+(k===2))<0;if(a===b)continue;const p=st[(k+1)%3],q=st[(k+2)%3],A=id[o-p-q],B=id[o-q],C=id[o],D=id[o-p];a?tri.push(A,B,C,A,C,D):tri.push(A,C,B,A,D,C)}}
   if(!tri.length)fail('The outlines don’t agree on any shape. Check that the photos are in order and the phone didn’t move.');
   const m={p:Float64Array.from(pos),t:Uint32Array.from(tri)},N=normals(m).V,col=new Uint8Array(pos.length);
-  for(let i=0;i<pos.length;i+=3){const s=[];for(let k=0;k<n;k++){const t=(ccw?-1:1)*k/n*2*Math.PI,f=N[i]*Math.sin(t)-N[i+1]*Math.cos(t);if(f>0)s.push([f,k])}s.sort((a,b)=>b[0]-a[0]);let W=1e-6,c=[0,0,0];for(const[f,k]of s.slice(0,3)){const[u,v]=see(k,pos[i],pos[i+1],pos[i+2]),a=Math.round(u),b=Math.round(v);if(a<0||b<0||a>=w||b>=h)continue;const o=b*w+a,q=(S[k][o]<-1.5?1:.02)*f**6;W+=q;for(let j=0;j<3;j++)c[j]+=q*shots[k].data[o*4+j]}for(let j=0;j<3;j++)col[i+j]=W>1e-5?c[j]/W:180}
+  for(let i=0;i<pos.length;i+=3){const s=[];for(let k=0;k<n;k++){const t=(ccw?-1:1)*(shots[k].a??k/n)*2*Math.PI,f=N[i]*Math.sin(t)-N[i+1]*Math.cos(t);if(f>0)s.push([f,k])}s.sort((a,b)=>b[0]-a[0]);let W=1e-6,c=[0,0,0];for(const[f,k]of s.slice(0,3)){const[u,v]=see(k,pos[i],pos[i+1],pos[i+2]),a=Math.round(u),b=Math.round(v);if(a<0||b<0||a>=w||b>=h)continue;const o=b*w+a,q=(S[k][o]<-1.5?1:.02)*f**6;W+=q;for(let j=0;j<3;j++)c[j]+=q*shots[k].data[o*4+j]}for(let j=0;j<3;j++)col[i+j]=W>1e-5?c[j]/W:180}
   return{r:{pos:Float32Array.from(pos),tri:m.t,col,yup:false},match:hit/sum}
+}
+const cut=im=>{const v=+$('sens').value;if(!im.o||im.o.v!==v||im.o.e!==empty)im.o={...outline(im,empty,v),v,e:empty};return im.o};
+const clean=o=>o.area>o.w*o.h*.003&&o.x0>=2&&o.y0>=2&&o.x1<=o.w-2&&o.y1<=o.h-2; // whole object in view, no hand
+function thumb(im,i){
+  const v=i?+$('sens').value:-1;if(im.f&&im.fv===v&&im.fi===i&&im.fe===empty)return im.f;
+  const f=document.createElement('figure'),c=document.createElement('canvas'),t=document.createElement('figcaption'),k=Math.ceil(im.width/160),w=im.width/k|0,h=im.height/k|0,d=new ImageData(w,h),o=i?cut(im):null;c.width=w;c.height=h;
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){const p=y*k*im.width+x*k,q=(y*w+x)*4,keep=!o||o.M[p];for(let z=0;z<3;z++)d.data[q+z]=keep?im.data[p*4+z]:im.data[p*4+z]*.25+[106,92,255][z]*.6;d.data[q+3]=255}
+  c.getContext('2d').putImageData(d,0,0);t.textContent=i||'Empty';f.append(c,t);im.f=f;im.fv=v;im.fi=i;im.fe=empty;return f
 }
 function thumbs(){
   $('shotbox').hidden=!empty;$('sensv').textContent=$('sens').value;if(!empty)return;
-  $('shots').replaceChildren(...[empty,...shots].map((im,i)=>{const f=document.createElement('figure'),c=document.createElement('canvas'),t=document.createElement('figcaption');c.width=im.width;c.height=im.height;const x=c.getContext('2d'),d=new ImageData(new Uint8ClampedArray(im.data),im.width,im.height);if(i){const o=outline(im,empty,+$('sens').value);for(let p=0;p<o.M.length;p++)if(!o.M[p])for(let k=0;k<3;k++)d.data[p*4+k]=d.data[p*4+k]*.25+[106,92,255][k]*.6}x.putImageData(d,0,0);t.textContent=i||'Empty';f.append(c,t);return f}));
-  const n=shots.length;$('build').disabled=n<8;$('shotmsg').textContent=!n?'Empty plate done. Now put the object in the middle and take photo 1 of 12.':n<8?`Turn the plate clockwise one mark for the next photo. ${n} object photo${n===1?'':'s'} so far. You need at least 8, and 12 is better.`:`${n} photos, so each turn counts as ${fmt(360/n,1)}°. Everything except the object should be purple.`;
+  $('shots').replaceChildren(...[empty,...shots].map(thumb));
+  const n=shots.length;$('build').disabled=n<8;$('shotmsg').textContent=!n?'Empty plate done. Now put the object in the middle.':n<8?`${n} object picture${n===1?'':'s'} so far. You need at least 8, and more is better.`:`${n} pictures of one full turn. Everything except the object should be purple.`;
 }
 function exifTime(b){try{const d=new DataView(b);if(d.getUint16(0)!==0xFFD8)return'';let o=2;while(o<d.byteLength-12){const m=d.getUint16(o),l=d.getUint16(o+2);if(m===0xFFE1&&d.getUint32(o+4)===0x45786966){const t=o+10,le=d.getUint16(t)===0x4949,u2=p=>d.getUint16(t+p,le),u4=p=>d.getUint32(t+p,le),find=(p,g)=>{for(let i=0;i<u2(p);i++)if(u2(p+2+i*12)===g)return p+2+i*12;return 0},x=find(u4(4),0x8769);if(!x)return'';const q=u4(x+8),e=find(q,0x9003);if(!e)return'';const sub=find(q,0x9291),str=(p,n)=>{let s='';for(let i=0;i<n;i++){const c=d.getUint8(t+p+i);if(c)s+=String.fromCharCode(c)}return s};return str(u4(e+8),19)+(sub?str(u4(sub+4)>4?u4(sub+8):sub+8,3):'')}if((m&0xFF00)!==0xFF00)return'';o+=2+l}}catch{}return''}
 $('photos').onchange=async e=>{let fs=[...e.target.files];e.target.value='';if(!fs.length)return;closeCam();
@@ -381,16 +398,69 @@ $('onephoto').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(
   try{const b=await createImageBitmap(f),im=shrink(b,b.width,b.height,480);b.close?.();if(empty&&(im.width!==empty.width||im.height!==empty.height))fail('This photo has a different shape from the others. Keep the phone the same way round, or start over.');lens=.72;if(empty)shots.push(im);else{empty=im;shots=[]}thumbs();say(shots.length>=8?'Keep going to 12, or tap “Build 3D scan”.':'Photo added.')}
   catch(err){say(err.plain?err.message:'This photo could not be read.',1);$('msg').scrollIntoView({block:'center'})}};
 $('undoshot').onclick=()=>{stopAuto();shots.length?shots.pop():empty=null;thumbs();if(stream)prompt_()};
-const GOAL=12,prompt_=()=>{$('ask').textContent=!empty?'Empty plate only. Take the first photo.':shots.length>=GOAL?'All 12 taken. Tap “Build 3D scan”.':shots.length?`Turn clockwise one mark, then take ${shots.length+1} of ${GOAL}.`:'Put the object in the middle, then take 1 of 12.';$('snap').disabled=!!empty&&shots.length>=GOAL};
-function closeCam(){stream?.getTracks().forEach(t=>t.stop());stream=null;clearInterval(live);stopAuto();$('live').hidden=$('camrow').hidden=true}
-function stopAuto(){clearInterval(autoT);autoT=0;$('auto').setAttribute('aria-pressed','false')}
+const goal=()=>+$('count').value,spin=()=>$('turns').value==='motor';
+const prompt_=()=>{if(auto)return;$('ask').textContent=!empty?'Empty plate only. Take the first photo.':shots.length>=goal()?`All ${goal()} taken. Tap “Build 3D scan”.`:shots.length?`Turn clockwise one mark, then take ${shots.length+1} of ${goal()}.`:`Put the object in the middle, then take 1 of ${goal()}.`;$('snap').disabled=!!empty&&shots.length>=goal()};
+function closeCam(){stream?.getTracks().forEach(t=>t.stop());stream=null;clearInterval(live);stopAuto();$('live').hidden=$('camrow').hidden=true;$('startrow').hidden=false}
+function stopAuto(){auto=null;$('auto').textContent='Start automatic'}
+let snd=null;function beep(hz){try{if(!snd||snd.state==='closed')return;const o=snd.createOscillator(),g=snd.createGain();o.frequency.value=hz;g.gain.value=.15;o.connect(g);g.connect(snd.destination);o.start();o.stop(snd.currentTime+.12)}catch{}}
+/* ---------- automatic shutter. It is fed frames with a time in seconds, from the camera or from a video ---------- */
+let auto=null;
+const newAuto=(motor,want,secs)=>({motor,want,secs,ph:empty?'object':'empty',hist:[],t0:null,ok:0,moved:false,fr:[],gap:0,max:0,min:null});
+function cells(im){ // small brightness map, evened out against exposure changes
+  const W=40,H=Math.round(40*im.height/im.width),o=new Float32Array(W*H),n=new Uint16Array(W*H);for(let y=0;y<im.height;y+=2)for(let x=0;x<im.width;x+=2){const c=(y*H/im.height|0)*W+(x*W/im.width|0),p=(y*im.width+x)*4;o[c]+=im.data[p]*.3+im.data[p+1]*.6+im.data[p+2]*.1+(im.data[p]-im.data[p+2])*.4;n[c]++}
+  for(let i=0;i<o.length;i++)o[i]/=n[i]||1;const m=Float32Array.from(o).sort()[o.length>>1]||1;for(let i=0;i<o.length;i++)o[i]-=m;return o}
+const changed=(a,b,l)=>{let n=0;for(let i=0;i<a.length;i++)if(Math.abs(a[i]-b[i])>l)n++;return n};
+const apart=(a,b)=>{let s=0;for(let i=0;i<a.length;i++)s+=Math.abs(a[i]-b[i]);return s/a.length};
+function feed(im,t){ // returns what to tell the person
+  const A=auto,c=cells(im);A.t0??=t;A.hist.push([t,c]);while(A.hist.length>2&&t-A.hist[1][0]>=.8)A.hist.shift();
+  const full=t-A.hist[0][0]>=.7,moving=A.hist.some(h=>changed(h[1],c,6)>=2),still=full&&!moving;
+  if(A.ph==='empty'){const left=Math.ceil(3-(t-A.t0));if(left>0)return`Keep the plate empty. Picture in ${left}.`;if(!still)return'Keep the plate empty and the phone still.';empty=im;shots=[];A.ph='object';A.base=c;beep(880);thumbs();return'Now put the object in the middle.'}
+  if(im.width!==empty.width||im.height!==empty.height)return'The phone was turned round. Turn it back.';
+  if(!A.motor){
+    if(moving){ // small flickers don't count unless the picture has really changed
+      const big=Math.max(...A.hist.map(h=>changed(h[1],c,6)));if(!A.lastC||big>=40||big>=4&&changed(c,A.lastC,5)>=5)A.moved=true}
+    if(A.moved||!shots.length){if(still&&clean(cut(im))){shots.push(im);A.lastC=c;A.moved=false;thumbs();if(shots.length>=A.want){A.done=true;beep(1320);return`All ${A.want} pictures taken.`}beep(880)}}
+    return!shots.length?'Put the object in the middle, then move your hands away.':A.moved?'Move your hands away and hold still…':`${shots.length} of ${A.want} taken. Turn clockwise one mark.`}
+  if(A.ph==='object'){ // wait until only the object is in view and it is turning
+    if(t-(A.chk??-9)>=.3){A.chk=t;A.ok=clean(cut(im))&&(moving||A.secs)?A.ok+1:0}
+    if(A.ok<5)return'Put the object in the middle, start the turntable, and move your hands away.';
+    A.ph='spin';A.s=t;A.cs=[];A.max=0;A.min=null;A.last=-9;A.fr=[];beep(880)}
+  const e=t-A.s;if(e-A.last>=A.gap-1e-6){A.fr.push([e,im]);A.last=e;if(A.fr.length>=144){A.fr=A.fr.filter((_,i)=>i%2===0);A.gap=Math.max(A.gap*2,A.fr[1][0]*1)}}
+  let T=0;if(A.secs){if(e>=A.secs)T=A.secs}
+  else{ // a full turn: the last second looks like the first second again
+    A.cs.push([e,c]);A.max=Math.max(A.max,apart(c,A.cs[0][1]));const at=e-1;
+    if(at>3){let d=0,n=0;for(let k=A.cs.length-1;k>=0&&A.cs[k][0]>=at;k--){const u=A.cs[k][0]-at;let b=0;for(let q=1;q<A.cs.length&&A.cs[q][0]<u+1;q++)if(Math.abs(A.cs[q][0]-u)<Math.abs(A.cs[b][0]-u))b=q;d+=apart(A.cs[k][1],A.cs[b][1]);n++}d/=n;
+      if(d<A.max*.33&&A.max>.25&&(!A.min||d<A.min[0]))A.min=[d,at];if(A.min&&(at-A.min[1]>Math.max(.8,A.min[1]*.06)||d>A.max*.5))T=A.min[1]}}
+  if(T||A.stop){finish(T||e);return`One full turn in ${fmt(T||e,1)} seconds.`}
+  if(e>180){A.fr=[];A.ph='object';A.ok=0;return'No full turn was found. Enter the seconds for one turn below, then start again.'}
+  return`Taking pictures: ${A.fr.length} so far. Leave it turning for one full turn.`
+}
+function finish(T){const A=auto,f=A.fr.filter(x=>x[0]<T-1e-3),n=Math.min(A.want,f.length),got=new Set();shots=[];for(let i=0;i<n;i++){let b=0;for(let k=1;k<f.length;k++)if(Math.abs(f[k][0]-i/n*T)<Math.abs(f[b][0]-i/n*T))b=k;if(got.has(b))continue;got.add(b);const im=f[b][1];im.a=f[b][0]/T;if(clean(cut(im)))shots.push(im)}A.fr=[];A.done=true;beep(1320);thumbs()}
 const grab=m=>{const v=$('vid');return v.videoWidth?shrink(v,v.videoWidth,v.videoHeight,m):null};
-function shoot(){const im=grab(480);if(!im)return;if(empty&&(im.width!==empty.width||im.height!==empty.height)){stopAuto();$('ask').textContent='The phone was turned round. Turn it back, or start over.';return}if(!empty)empty=im;else shots.push(im);thumbs();prompt_();if(shots.length>=GOAL)stopAuto()}
-$('opencam').onclick=async()=>{try{if(!navigator.mediaDevices)throw 0;stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:960}},audio:false});empty=null;shots=[];lens=.78;thumbs();$('vid').srcObject=stream;$('live').hidden=$('camrow').hidden=false;await $('vid').play();prompt_();
-    clearInterval(live);live=setInterval(()=>{const c=$('over'),im=grab(480);if(!im)return;c.width=im.width;c.height=im.height;if(!empty||im.width!==empty.width||im.height!==empty.height)return;const o=outline(im,empty,+$('sens').value),d=new ImageData(im.width,im.height);for(let i=0;i<o.M.length;i++)if(!o.M[i]){d.data[i*4]=106;d.data[i*4+1]=92;d.data[i*4+2]=255;d.data[i*4+3]=110}c.getContext('2d').putImageData(d,0,0)},400)}
-  catch{closeCam();say('The live camera isn’t available here. Use “Take a photo” or “Choose photos”, or allow the camera for this site. It needs an https address.',1);$('msg').scrollIntoView({block:'center'})}};
+function shoot(){const im=grab(480);if(!im)return;if(empty&&(im.width!==empty.width||im.height!==empty.height)){$('ask').textContent='The phone was turned round. Turn it back, or start over.';return}if(!empty)empty=im;else shots.push(im);thumbs();prompt_()}
+let tick_=0;function look(){const im=grab(480);if(!im)return;
+  if(auto){const t=performance.now()/1000;$('ask').textContent=feed(im,t);if(auto.done){const n=shots.length;closeCam();if(n>=8)$('build').click();else say('Too few clean pictures were taken. Use a plainer background and keep the whole object in view.',1);return}}
+  if(auto?.ph==='spin'||tick_++%3)return; // keep the shutter fast while it spins
+  const c=$('over');c.width=im.width;c.height=im.height;if(!empty||im.width!==empty.width||im.height!==empty.height)return;const o=cut(im),d=new ImageData(im.width,im.height);for(let i=0;i<o.M.length;i++)if(!o.M[i]){d.data[i*4]=106;d.data[i*4+1]=92;d.data[i*4+2]=255;d.data[i*4+3]=110}c.getContext('2d').putImageData(d,0,0)}
+async function openCam(){try{if(!navigator.mediaDevices)throw 0;closeCam();stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:960}},audio:false});empty=null;shots=[];lens=.78;thumbs();$('vid').srcObject=stream;$('live').hidden=$('camrow').hidden=false;$('startrow').hidden=true;await $('vid').play();prompt_();clearInterval(live);live=setInterval(look,120);$('live').scrollIntoView({block:'center'});return true}
+  catch{closeCam();say('The live camera isn’t available here. Use “Scan from a video”, or allow the camera for this site. It needs an https address.',1);$('msg').scrollIntoView({block:'center'});return false}}
+const secsSet=()=>spin()?Math.max(0,+$('secs').value||0):0;
+function startAuto(){if(shots.length)empty=null;shots=[];thumbs();auto=newAuto(spin(),goal(),secsSet());$('auto').textContent='Stop automatic'}
+$('goauto').onclick=async()=>{try{snd=new(window.AudioContext||window.webkitAudioContext)();snd.resume()}catch{}if(await openCam())startAuto()};
+$('opencam').onclick=openCam;
 $('snap').onclick=()=>{stopAuto();shoot()};$('stop').onclick=closeCam;$('undo').onclick=()=>{stopAuto();shots.length?shots.pop():empty=null;thumbs();prompt_()};
-$('auto').onclick=()=>{if(autoT)return stopAuto(),prompt_();if(shots.length>=GOAL)return;$('auto').setAttribute('aria-pressed','true');let t=8;autoT=setInterval(()=>{t--;if(t<=0){shoot();t=8;if(!autoT)return}prompt_();$('ask').textContent+=` Photo in ${t}.`},1000)};
+$('auto').onclick=()=>{if(auto){stopAuto();prompt_()}else startAuto()};
+const modes=()=>{$('secrow').hidden=!spin()};$('turns').addEventListener('change',()=>{$('count').value=spin()?72:24;modes()});modes();$('count').addEventListener('change',()=>{if(stream)prompt_()});
+$('video').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;closeCam();const v=document.createElement('video');v.muted=true;v.playsInline=true;v.preload='auto';v.src=URL.createObjectURL(f);$('stage').scrollIntoView({block:'start'});say('Opening the video…');
+  const until=(ev,ms)=>new Promise((r,x)=>{const q=setTimeout(()=>x(Object.assign(new Error('This video could not be played here. Try a shorter one, or use photos.'),{plain:1})),ms);v.addEventListener(ev,()=>{clearTimeout(q);r()},{once:true});v.addEventListener('error',()=>{clearTimeout(q);x(Object.assign(new Error('This kind of video can’t be read here.'),{plain:1}))},{once:true})});
+  try{v.load();if(v.readyState<2)await until('loadeddata',20000);if(!Number.isFinite(v.duration))fail('This video has no readable length.');if(v.duration>300)fail('Use a video shorter than 5 minutes.');
+    empty=null;shots=[];lens=.78;auto=newAuto(spin(),goal(),secsSet());const A=auto;let m='';
+    for(let t=.05;t<v.duration&&!A.done;t+=.15){const w=until('seeked',10000);v.currentTime=t;await w;if(auto!==A)return;m=feed(shrink(v,v.videoWidth,v.videoHeight,480),t);say(`Reading the video, ${Math.round(t/v.duration*100)}%. ${shots.length||A.fr.length} pictures found.`)}
+    if(!A.done&&A.motor&&A.ph==='spin')fail('The video ends before one full turn. Record a little longer, or enter the seconds for one turn.');
+    stopAuto();thumbs();if(shots.length<8)fail(!empty?'No still, empty plate was found at the start. Film the empty plate for 4 seconds first.':`Only ${shots.length} clean pictures were found. Keep hands out of view after each turn, and use a plainer background.`);
+    if(!A.done){say(`Found ${shots.length} pictures, not ${A.want}. If you stopped at ${shots.length} even marks, tap “Build 3D scan”. If not, film it again.`,1);$('shotbox').scrollIntoView({block:'nearest'});return}
+    $('build').click()}
+  catch(err){stopAuto();say(err.plain?err.message:'This video could not be read.',1);if(!err.plain)console.error(err)}finally{URL.revokeObjectURL(v.src)}};
 $('clear').onclick=()=>{empty=null;shots=[];thumbs();if(stream)prompt_()};
 let sT=0;$('sens').addEventListener('input',()=>{$('sensv').textContent=$('sens').value;clearTimeout(sT);sT=setTimeout(thumbs,250)});
 $('goscan').onclick=()=>$('scan').scrollIntoView({behavior:matchMedia('(prefers-reduced-motion:reduce)').matches?'auto':'smooth'});
